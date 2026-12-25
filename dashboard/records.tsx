@@ -5,35 +5,32 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import {
-  type Collection,
-  type CollectionRecord,
-  collectionsPath,
-  type RecordPage,
-  type RecordValue,
-  request,
+import type {
+  Collection,
+  RecordPage,
+  RecordValue,
+  StackwickClient,
+  StackwickRecord,
 } from "./api";
 import { RecordForm } from "./record-form";
 
 export function Records({
   collection,
-  token,
+  api,
   onSettings,
 }: {
   collection: Collection;
-  token: string;
+  api: StackwickClient;
   onSettings: () => void;
 }) {
   const [page, setPage] = useState(1);
-  const [record, setRecord] = useState<CollectionRecord | null>(null);
+  const [record, setRecord] = useState<StackwickRecord | null>(null);
   const [creating, setCreating] = useState(false);
   const client = useQueryClient();
-  const path = `${collectionsPath}/${encodeURIComponent(collection.name)}/records`;
   const recordPages = ["records", collection.name];
   const result = useQuery({
     queryKey: [...recordPages, page],
-    queryFn: ({ signal }) =>
-      request<RecordPage>(`${path}?page=${page}`, { signal, token }),
+    queryFn: ({ signal }) => api.listRecords(collection.name, { page, signal }),
     placeholderData: keepPreviousData,
   });
   // Hidden fields, including the session verifier, never appear in record responses.
@@ -175,8 +172,7 @@ export function Records({
         <RecordDrawer
           collection={collection}
           record={record}
-          token={token}
-          path={path}
+          api={api}
           onClose={() => {
             setRecord(null);
             setCreating(false);
@@ -209,18 +205,16 @@ export function Records({
 function RecordDrawer({
   collection,
   record,
-  path,
-  token,
+  api,
   onClose,
   onSaved,
   onDeleted,
 }: {
   collection: Collection;
-  record: CollectionRecord | null;
-  path: string;
-  token: string;
+  record: StackwickRecord | null;
+  api: StackwickClient;
   onClose: () => void;
-  onSaved: (record: CollectionRecord) => void;
+  onSaved: (record: StackwickRecord) => void;
   onDeleted: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -236,11 +230,7 @@ function RecordDrawer({
         : "New record";
   const remove = useMutation({
     gcTime: 0,
-    mutationFn: (id: string) =>
-      request<null>(`${path}/${encodeURIComponent(id)}`, {
-        method: "DELETE",
-        token,
-      }),
+    mutationFn: (id: string) => api.deleteRecord(collection.name, id),
     onSuccess() {
       onDeleted();
       dialog.current?.close();
@@ -324,8 +314,7 @@ function RecordDrawer({
         <RecordForm
           collection={collection}
           record={record}
-          path={path}
-          token={token}
+          api={api}
           onCancel={() =>
             record ? setEditing(false) : dialog.current?.close()
           }

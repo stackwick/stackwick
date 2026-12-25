@@ -6,38 +6,44 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
-  ApiError,
-  adminPath,
+  adminCollection,
   type Collection,
   type CollectionCatalog,
-  collectionsPath,
-  request,
-  type Session,
+  StackwickApiError,
+  type StackwickClient,
 } from "./api";
 import { CollectionSettings } from "./collection-settings";
 import { Records } from "./records";
 import { SchemaSnapshots } from "./schema-snapshots";
 
 export function SessionWorkspace({
-  session,
+  api,
+  expiresAt,
   onExit,
 }: {
-  session: Session;
-  onExit: () => void;
+  api: StackwickClient;
+  expiresAt: string;
+  onExit: (api: StackwickClient) => void;
 }) {
+  const exit = useCallback(() => {
+    api.setToken(null);
+    onExit(api);
+  }, [api, onExit]);
   const [client] = useState(
     () =>
       new QueryClient({
         queryCache: new QueryCache({
           onError(error) {
-            if (error instanceof ApiError && error.status === 401) onExit();
+            if (error instanceof StackwickApiError && error.status === 401)
+              exit();
           },
         }),
         mutationCache: new MutationCache({
           onError(error) {
-            if (error instanceof ApiError && error.status === 401) onExit();
+            if (error instanceof StackwickApiError && error.status === 401)
+              exit();
           },
         }),
         defaultOptions: { queries: { retry: false, staleTime: 20_000 } },
@@ -45,23 +51,29 @@ export function SessionWorkspace({
   );
 
   useEffect(() => {
-    const expiresAt = Date.parse(session.expiresAt);
+    const deadline = Date.parse(expiresAt);
     const timer = window.setTimeout(
-      onExit,
-      Number.isFinite(expiresAt) ? Math.max(0, expiresAt - Date.now()) : 0,
+      exit,
+      Number.isFinite(deadline) ? Math.max(0, deadline - Date.now()) : 0,
     );
     return () => window.clearTimeout(timer);
-  }, [onExit, session.expiresAt]);
+  }, [exit, expiresAt]);
   useEffect(() => () => client.clear(), [client]);
 
   return (
     <QueryClientProvider client={client}>
-      <Workspace token={session.token} onExit={onExit} />
+      <Workspace api={api} onExit={exit} />
     </QueryClientProvider>
   );
 }
 
-function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
+function Workspace({
+  api,
+  onExit,
+}: {
+  api: StackwickClient;
+  onExit: () => void;
+}) {
   const [selected, setSelected] = useState("");
   const [search, setSearch] = useState("");
   const [signingOut, setSigningOut] = useState(false);
@@ -74,11 +86,7 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
   const client = useQueryClient();
   const catalog = useQuery({
     queryKey: ["collections"],
-    queryFn: ({ signal }) =>
-      request<CollectionCatalog>(collectionsPath, {
-        token,
-        signal,
-      }),
+    queryFn: ({ signal }) => api.listCollections({ signal }),
   });
   const collections = catalog.data?.collections ?? [];
   const current =
@@ -99,10 +107,10 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
     setSigningOut(true);
     setLogoutError("");
     try {
-      await request(`${adminPath}/auth/logout`, { method: "POST", token });
+      await api.signOut(adminCollection);
       onExit();
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onExit();
+      if (error instanceof StackwickApiError && error.status === 401) onExit();
       else setLogoutError("Could not sign out. Try again.");
     } finally {
       setSigningOut(false);
@@ -222,7 +230,7 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
             <Records
               key={current.name}
               collection={current}
-              token={token}
+              api={api}
               onSettings={() => {
                 if (catalog.data)
                   setSettings({
@@ -239,7 +247,7 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
           collection={settings.collection}
           revision={settings.revision}
           catalog={collections}
-          token={token}
+          api={api}
           onClose={() => setSettings(null)}
           onApplied={({ revision, collection }) => {
             client.setQueryData<CollectionCatalog>(
@@ -268,7 +276,7 @@ function Workspace({ token, onExit }: { token: string; onExit: () => void }) {
       )}
       {snapshotRevision !== null && (
         <SchemaSnapshots
-          token={token}
+          api={api}
           revision={snapshotRevision}
           onClose={() => setSnapshotRevision(null)}
           onCatalogChanged={refreshSchema}

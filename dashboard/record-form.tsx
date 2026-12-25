@@ -1,12 +1,13 @@
 import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import {
-  ApiError,
   type Collection,
   type CollectionField,
-  type CollectionRecord,
+  type RecordInput as RecordFields,
   type RecordValue,
-  request,
+  StackwickApiError,
+  type StackwickClient,
+  type StackwickRecord,
 } from "./api";
 
 type Draft = Partial<Record<string, string | null>>;
@@ -29,7 +30,7 @@ function editableFields(collection: Collection, creating: boolean) {
   );
 }
 
-function initialValue(field: CollectionField, record: CollectionRecord | null) {
+function initialValue(field: CollectionField, record: StackwickRecord | null) {
   if (!record || field.hidden || !Object.hasOwn(record, field.name))
     return undefined;
   const value = record[field.name];
@@ -46,17 +47,15 @@ function isCredential(collection: Collection, field: CollectionField) {
 export function RecordForm({
   collection,
   record,
-  path,
-  token,
+  api,
   onSaved,
   onCancel,
   onPending,
 }: {
   collection: Collection;
-  record: CollectionRecord | null;
-  path: string;
-  token: string;
-  onSaved: (record: CollectionRecord) => void;
+  record: StackwickRecord | null;
+  api: StackwickClient;
+  onSaved: (record: StackwickRecord) => void;
   onCancel: () => void;
   onPending: (pending: boolean) => void;
 }) {
@@ -68,20 +67,15 @@ export function RecordForm({
     Object.hasOwn(draft, name) ? draft[name] : undefined;
   const save = useMutation({
     gcTime: 0,
-    mutationFn: (body: Record<string, RecordValue>) =>
-      request<CollectionRecord>(
-        record ? `${path}/${encodeURIComponent(record.id)}` : path,
-        {
-          token,
-          method: record ? "PATCH" : "POST",
-          body,
-        },
-      ),
+    mutationFn: (body: RecordFields) =>
+      record
+        ? api.updateRecord(collection.name, record.id, body)
+        : api.createRecord(collection.name, body),
   });
   const failure =
-    save.error instanceof ApiError ? save.error.failure : undefined;
+    save.error instanceof StackwickApiError ? save.error : undefined;
   const issues =
-    failure?.message.map((message, position) => ({
+    failure?.messages.map((message, position) => ({
       message,
       field: failure.details?.[position]?.field,
     })) ??

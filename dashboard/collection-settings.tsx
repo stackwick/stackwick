@@ -1,13 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import {
-  ApiError,
   type Collection,
   type CollectionApply,
   type CollectionRules,
-  collectionsPath,
-  request,
+  type RecordValue,
   ruleOperations,
+  StackwickApiError,
+  type StackwickClient,
+  type UpdateCollectionInput,
 } from "./api";
 import { CollectionRulesEditor } from "./collection-rules";
 import { serializeChecks } from "./schema-checks";
@@ -27,14 +28,14 @@ export function CollectionSettings({
   collection,
   revision,
   catalog,
-  token,
+  api,
   onClose,
   onApplied,
 }: {
   collection: Collection | null;
   revision: string;
   catalog: readonly Collection[];
-  token: string;
+  api: StackwickClient;
   onClose: () => void;
   onApplied: (result: CollectionApply) => void;
 }) {
@@ -81,29 +82,26 @@ export function CollectionSettings({
 
   const save = useMutation({
     gcTime: 0,
-    mutationFn: (body: object) =>
-      request<CollectionApply>(
-        collection
-          ? `${collectionsPath}/${encodeURIComponent(collection.name)}`
-          : collectionsPath,
-        { token, method: collection ? "PATCH" : "POST", body },
-      ),
+    mutationFn: ({ rules, ...input }: UpdateCollectionInput) =>
+      collection
+        ? api.updateCollection(collection.name, { ...input, rules })
+        : api.createCollection({ ...input, name, kind }),
     onSuccess(result) {
       onApplied(result);
       dialog.current?.close();
     },
     onError(error) {
-      if (!(error instanceof ApiError)) return;
-      const first = error.failure?.details?.[0]?.field;
+      if (!(error instanceof StackwickApiError)) return;
+      const first = error.details?.[0]?.field;
       if (first?.startsWith("rules.")) setShowRules(true);
       if (first?.startsWith("fields.") || first?.startsWith("indexes."))
         setShowRules(false);
     },
   });
   const failure =
-    save.error instanceof ApiError ? save.error.failure : undefined;
+    save.error instanceof StackwickApiError ? save.error : undefined;
   const serverIssues: SchemaIssue[] =
-    failure?.message.map((message, index) => ({
+    failure?.messages.map((message, index) => ({
       message,
       field: failure.details?.[index]?.field,
       offset: failure.details?.[index]?.offset,
@@ -164,7 +162,7 @@ export function CollectionSettings({
       text: string,
       path: string,
       label: string,
-    ): unknown => {
+    ): RecordValue | undefined => {
       if (!text.trim()) return undefined;
       try {
         return JSON.parse(text);
@@ -201,7 +199,6 @@ export function CollectionSettings({
     save.mutate({
       id: crypto.randomUUID(),
       parentRevision: revision,
-      ...(!collection && { name, kind }),
       fields: nextFields,
       indexes: indexes.map((index) => ({
         name: index.name,
@@ -323,13 +320,14 @@ export function CollectionSettings({
         <form className="record-form schema-form" onSubmit={submit}>
           <fieldset disabled={save.isPending}>
             <IssueList issues={summary} />
-            {save.error instanceof ApiError && save.error.status === 409 && (
-              <p className="field-help">
-                If the schema changed, close this drawer, refresh the
-                collections, and review the current definitions before saving
-                again.
-              </p>
-            )}
+            {save.error instanceof StackwickApiError &&
+              save.error.status === 409 && (
+                <p className="field-help">
+                  If the schema changed, close this drawer, refresh the
+                  collections, and review the current definitions before saving
+                  again.
+                </p>
+              )}
             {showRules && (
               <CollectionRulesEditor
                 rules={rules}

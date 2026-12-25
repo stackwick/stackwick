@@ -1,7 +1,19 @@
 import { type FormEvent, useState } from "react";
-import { ApiError, adminPath, request, type Session } from "./api";
+import {
+  adminCollection,
+  createStackwickClient,
+  StackwickApiError,
+  type StackwickClient,
+} from "./api";
 
-export function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
+export function SignIn({
+  onSignIn,
+}: {
+  onSignIn: (api: StackwickClient, expiresAt: string) => void;
+}) {
+  const [api] = useState(() =>
+    createStackwickClient({ baseUrl: window.location.origin }),
+  );
   const [setup, setSetup] = useState(false);
   const [busy, setBusy] = useState(false);
   const [email, setEmail] = useState("");
@@ -15,20 +27,20 @@ export function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
     setBusy(true);
     try {
       if (setup) {
-        await request(`${adminPath}/records`, {
-          method: "POST",
-          body: { ...credentials, name: String(form.get("name")) },
+        await api.createRecord(adminCollection, {
+          ...credentials,
+          name: String(form.get("name")),
         });
         setSetup(false);
       }
-      onSignIn(
-        await request<Session>(`${adminPath}/auth-with-password`, {
-          method: "POST",
-          body: credentials,
-        }),
-      );
+      const { expiresAt } = await api.signIn(adminCollection, credentials);
+      onSignIn(api, expiresAt);
     } catch (failure) {
-      if (setup && failure instanceof ApiError && failure.status === 401) {
+      if (
+        setup &&
+        failure instanceof StackwickApiError &&
+        failure.status === 401
+      ) {
         setSetup(false);
         setError(
           new Error("First-admin setup is closed. Sign in to continue."),
@@ -44,7 +56,7 @@ export function SignIn({ onSignIn }: { onSignIn: (session: Session) => void }) {
   }
 
   const messages =
-    error instanceof ApiError ? error.failure?.message : undefined;
+    error instanceof StackwickApiError ? error.messages : undefined;
   return (
     <>
       <header className="topbar">

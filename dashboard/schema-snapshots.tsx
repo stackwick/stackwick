@@ -1,14 +1,8 @@
 import { useMutation } from "@tanstack/react-query";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
-import {
-  ApiError,
-  type CollectionCatalog,
-  collectionsPath,
-  request,
-} from "./api";
+import { StackwickApiError, type StackwickClient } from "./api";
 import { IssueList } from "./schema-fields";
 
-const snapshotPath = `${collectionsPath}?format=snapshot`;
 const maxSnapshotBytes = 1024 * 1024;
 
 interface SnapshotFile {
@@ -45,12 +39,12 @@ function readSnapshot(document: unknown, fileName: string): SnapshotFile {
 }
 
 export function SchemaSnapshots({
-  token,
+  api,
   revision,
   onClose,
   onCatalogChanged,
 }: {
-  token: string;
+  api: StackwickClient;
   revision: string;
   onClose: () => void;
   onCatalogChanged: () => void;
@@ -68,7 +62,7 @@ export function SchemaSnapshots({
 
   const download = useMutation({
     gcTime: 0,
-    mutationFn: () => request<unknown>(snapshotPath, { token }),
+    mutationFn: () => api.exportSchemaSnapshot(),
     onSuccess(snapshot) {
       const blob = new Blob([`${JSON.stringify(snapshot, null, 2)}\n`], {
         type: "application/json",
@@ -84,14 +78,10 @@ export function SchemaSnapshots({
   const apply = useMutation({
     gcTime: 0,
     mutationFn: (snapshot: SnapshotFile["document"]) =>
-      request<{ revision: string; applied: boolean }>(snapshotPath, {
-        token,
-        method: "POST",
-        body: {
-          id: crypto.randomUUID(),
-          parentRevision: destinationRevision,
-          snapshot,
-        },
+      api.importSchemaSnapshot({
+        id: crypto.randomUUID(),
+        parentRevision: destinationRevision,
+        snapshot,
       }),
     onSuccess(result) {
       setDestinationRevision(result.revision);
@@ -104,7 +94,7 @@ export function SchemaSnapshots({
   });
   const refresh = useMutation({
     gcTime: 0,
-    mutationFn: () => request<CollectionCatalog>(collectionsPath, { token }),
+    mutationFn: () => api.listCollections(),
     onSuccess(catalog) {
       setDestinationRevision(catalog.revision);
       setStatus("Destination refreshed. Review the file before applying.");
@@ -113,9 +103,9 @@ export function SchemaSnapshots({
     },
   });
   const failure =
-    apply.error instanceof ApiError ? apply.error.failure : undefined;
+    apply.error instanceof StackwickApiError ? apply.error : undefined;
   const issues =
-    failure?.message.map((message, index) => {
+    failure?.messages.map((message, index) => {
       const path = failure.details?.[index]?.field;
       return { message: path ? `${path}: ${message}` : message };
     }) ?? (apply.error ? [{ message: apply.error.message }] : []);
@@ -245,15 +235,16 @@ export function SchemaSnapshots({
             </p>
           )}
           <div className="toolbar-actions">
-            {apply.error instanceof ApiError && apply.error.status === 409 && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => refresh.mutate()}
-              >
-                Refresh destination
-              </button>
-            )}
+            {apply.error instanceof StackwickApiError &&
+              apply.error.status === 409 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => refresh.mutate()}
+                >
+                  Refresh destination
+                </button>
+              )}
             <button
               type="button"
               className="primary"

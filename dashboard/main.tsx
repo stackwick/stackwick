@@ -1,16 +1,22 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { Session } from "./api";
+import type { StackwickClient } from "./api";
 import { SignIn } from "./sign-in";
 import { SessionWorkspace } from "./workspace";
 import "./dashboard.css";
 
 function Dashboard() {
-  const [session, setSession] = useState<Session | null>(null);
+  const [session, setSession] = useState<{
+    api: StackwickClient;
+    expiresAt: string;
+  } | null>(null);
+  const exit = useCallback((api: StackwickClient) => {
+    setSession((current) => (current?.api === api ? null : current));
+  }, []);
   return session ? (
-    <SessionWorkspace session={session} onExit={() => setSession(null)} />
+    <SessionWorkspace {...session} onExit={exit} />
   ) : (
-    <SignIn onSignIn={setSession} />
+    <SignIn onSignIn={(api, expiresAt) => setSession({ api, expiresAt })} />
   );
 }
 
