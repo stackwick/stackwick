@@ -45,9 +45,15 @@ export interface ListRecordsOptions extends RequestOptions {
   perPage?: number;
 }
 
+export interface TokenStorage {
+  getToken(): string | null | undefined | Promise<string | null | undefined>;
+  setToken(token: string | null): void | Promise<void>;
+}
+
 export interface ClientOptions {
   baseUrl: string;
   token?: string | null;
+  tokenStorage?: TokenStorage;
   fetch?: FetchLike;
   onTokenChange?: (token: string | undefined) => void;
 }

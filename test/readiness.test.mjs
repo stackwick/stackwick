@@ -130,7 +130,17 @@ test("npm client signs in and operates on records through the local Worker", asy
   await applyLocalMigrations(persist);
   const worker = await startLocalWorker(persist);
   t.after(() => worker.dispose());
-  const client = createStackwickClient({ baseUrl: (await worker.url).origin });
+  let storedToken = null;
+  const options = {
+    baseUrl: (await worker.url).origin,
+    tokenStorage: {
+      getToken: async () => storedToken,
+      async setToken(token) {
+        storedToken = token;
+      },
+    },
+  };
+  const client = createStackwickClient(options);
   const credentials = {
     email: "client@example.test",
     password: randomBytes(24).toString("base64url"),
@@ -143,9 +153,11 @@ test("npm client signs in and operates on records through the local Worker", asy
     name: "Client test",
   });
   await client.signIn("__admins", credentials);
-  assert.deepEqual(await client.me("__admins"), admin);
-  assert.deepEqual((await client.listRecords("__admins")).items, [admin]);
-  await client.signOut("__admins");
+  const restarted = createStackwickClient(options);
+  assert.deepEqual(await restarted.me("__admins"), admin);
+  assert.deepEqual((await restarted.listRecords("__admins")).items, [admin]);
+  await restarted.signOut("__admins");
+  assert.equal(storedToken, null);
   await assert.rejects(
     client.me("__admins"),
     (error) =>

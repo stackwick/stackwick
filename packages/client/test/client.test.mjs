@@ -307,6 +307,116 @@ test("an in-flight logout does not clear a replacement token", async () => {
   assert.equal(client.getToken(), "replacement-token");
 });
 
+test("token storage saves sign-in, restores across clients, and clears on logout", async () => {
+  const writes = [];
+  let stored = null;
+  const options = {
+    baseUrl: "https://stackwick.test",
+    tokenStorage: {
+      async getToken() {
+        return stored;
+      },
+      async setToken(token) {
+        await Promise.resolve();
+        stored = token;
+        writes.push(token);
+      },
+    },
+    async fetch(url, init) {
+      const path = new URL(url).pathname;
+      if (path.endsWith("/auth-with-password")) {
+        assert.equal(init.headers.Authorization, undefined);
+        return response({
+          token: "stored-session",
+          expiresAt: "2026-12-25T11:00:00.000Z",
+        });
+      }
+      assert.equal(init.headers.Authorization, "Bearer stored-session");
+      return response(path.endsWith("/auth/me") ? { id: "member-1" } : null);
+    },
+  };
+
+  await createStackwickClient(options).signIn("members", {
+    email: "member@example.test",
+    password: "unused",
+  });
+  assert.deepEqual(writes, ["stored-session"]);
+
+  const restarted = createStackwickClient(options);
+  assert.deepEqual(await restarted.me("members"), { id: "member-1" });
+  assert.equal(restarted.getToken(), "stored-session");
+  await restarted.signOut("members");
+  assert.equal(restarted.getToken(), undefined);
+  assert.equal(stored, null);
+  assert.deepEqual(writes, ["stored-session", null]);
+});
+
+test("a pending restore cannot overwrite an explicit token change", async () => {
+  const restore = Promise.withResolvers();
+  const reading = Promise.withResolvers();
+  let stored;
+  const client = createStackwickClient({
+    baseUrl: "https://stackwick.test",
+    tokenStorage: {
+      getToken() {
+        reading.resolve();
+        return restore.promise;
+      },
+      setToken(token) {
+        stored = token;
+      },
+    },
+    async fetch(_url, init) {
+      assert.equal(init.headers.Authorization, "Bearer replacement-token");
+      return response({ id: "member-1" });
+    },
+  });
+
+  const pending = client.me("members");
+  await Promise.race([reading.promise, pending]);
+  await client.setToken("replacement-token");
+  restore.resolve("stale-token");
+  await pending;
+  assert.equal(client.getToken(), "replacement-token");
+  assert.equal(stored, "replacement-token");
+});
+
+test("a failed save does not block a queued clear", async () => {
+  const saving = Promise.withResolvers();
+  const save = Promise.withResolvers();
+  const storageError = new Error("Storage unavailable");
+  const writes = [];
+  const client = createStackwickClient({
+    baseUrl: "https://stackwick.test",
+    tokenStorage: {
+      getToken: () => null,
+      setToken(token) {
+        writes.push(token);
+        if (token !== null) {
+          saving.resolve();
+          return save.promise;
+        }
+      },
+    },
+  });
+
+  const pendingSave = client.setToken("replacement-token");
+  const rejected = assert.rejects(
+    pendingSave,
+    (error) => error === storageError,
+  );
+  await saving.promise;
+  const pendingClear = client.setToken(null);
+  await Promise.resolve();
+  assert.deepEqual(writes, ["replacement-token"]);
+  save.reject(storageError);
+
+  await rejected;
+  await pendingClear;
+  assert.deepEqual(writes, ["replacement-token", null]);
+  assert.equal(client.getToken(), undefined);
+});
+
 test("a malformed sign-in response leaves the previous token intact", async () => {
   const client = createStackwickClient({
     baseUrl: "https://stackwick.test",

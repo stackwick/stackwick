@@ -1,4 +1,4 @@
-import { createTransport } from "./transport.js";
+import { createTransport, type TransportRequest } from "./transport.js";
 import type {
   ClientOptions,
   Credentials,
@@ -54,7 +54,7 @@ export interface StackwickClient {
   ): Promise<null>;
 
   getToken(): string | undefined;
-  setToken(token: string | null | undefined): void;
+  setToken(token: string | null | undefined): void | Promise<void>;
 }
 
 function requirePathSegment(value: unknown, label: string): string {
@@ -90,20 +90,65 @@ function isSession(data: unknown): data is Session {
 function createStackwickClient(options: ClientOptions): StackwickClient {
   if (typeof options !== "object" || options === null)
     throw new TypeError("options must be an object.");
-  const { onTokenChange } = options;
+  const { onTokenChange, tokenStorage } = options;
   if (onTokenChange !== undefined && typeof onTokenChange !== "function")
     throw new TypeError("onTokenChange must be a function.");
+  if (
+    tokenStorage !== undefined &&
+    (typeof tokenStorage?.getToken !== "function" ||
+      typeof tokenStorage?.setToken !== "function")
+  )
+    throw new TypeError("tokenStorage must provide getToken and setToken.");
 
   const transport = createTransport({
     baseUrl: options.baseUrl,
     fetch: options.fetch,
   });
   let token = normalizeToken(options.token);
+  let tokenLoaded = !tokenStorage || options.token !== undefined;
+  let pendingRead: Promise<void> | undefined;
+  let pendingWrite = Promise.resolve();
 
-  function updateToken(next: string | undefined) {
+  function cacheToken(next: string | undefined) {
     if (next === token) return;
     token = next;
     onTokenChange?.(token);
+  }
+
+  function updateToken(next: string | undefined): void | Promise<void> {
+    tokenLoaded = true;
+    let write: Promise<void> | undefined;
+    if (tokenStorage) {
+      // Keep a slow save from finishing after a later clear or replacement.
+      write = pendingWrite.then(() => tokenStorage.setToken(next ?? null));
+      pendingWrite = write.catch(() => {});
+    }
+    cacheToken(next);
+    return write;
+  }
+
+  function withToken<Data>(
+    send: (currentToken: string | undefined) => Promise<Data>,
+  ): Promise<Data> {
+    if (tokenLoaded || !tokenStorage) return send(token);
+    pendingRead ??= Promise.resolve()
+      .then(() => tokenStorage.getToken())
+      .then((stored) => {
+        if (tokenLoaded) return;
+        const restored = normalizeToken(stored);
+        tokenLoaded = true;
+        cacheToken(restored);
+      })
+      .finally(() => {
+        pendingRead = undefined;
+      });
+    return pendingRead.then(() => send(token));
+  }
+
+  function authorizedRequest<Data>(
+    request: Omit<TransportRequest, "token">,
+  ): Promise<Data> {
+    return withToken((token) => transport.request<Data>({ ...request, token }));
   }
 
   function collectionPath(collection: string): string {
@@ -144,37 +189,37 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
         signal: options.signal,
         validate: isSession,
       });
-      updateToken(session.token);
+      await updateToken(session.token);
       return session;
     },
 
     me(collection, options = {}) {
-      return transport.request({
+      return authorizedRequest({
         method: "GET",
         path: `${collectionPath(collection)}/auth/me`,
-        token,
         signal: options.signal,
       });
     },
 
     async signOut(collection, options = {}) {
-      const revokedToken = token;
-      const result = await transport.request<null>({
-        method: "POST",
-        path: `${collectionPath(collection)}/auth/logout`,
-        token: revokedToken,
-        signal: options.signal,
+      const path = `${collectionPath(collection)}/auth/logout`;
+      return withToken(async (revokedToken) => {
+        const result = await transport.request<null>({
+          method: "POST",
+          path,
+          token: revokedToken,
+          signal: options.signal,
+        });
+        if (token === revokedToken) await updateToken(undefined);
+        return result;
       });
-      if (token === revokedToken) updateToken(undefined);
-      return result;
     },
 
     createRecord(collection, record, options = {}) {
-      return transport.request({
+      return authorizedRequest({
         method: "POST",
         path: recordsPath(collection),
         body: record,
-        token,
         signal: options.signal,
       });
     },
@@ -185,38 +230,34 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
       if (options.perPage !== undefined)
         params.set("perPage", String(options.perPage));
       const query = params.toString();
-      return transport.request({
+      return authorizedRequest({
         method: "GET",
         path: `${recordsPath(collection)}${query ? `?${query}` : ""}`,
-        token,
         signal: options.signal,
       });
     },
 
     getRecord(collection, id, options = {}) {
-      return transport.request({
+      return authorizedRequest({
         method: "GET",
         path: recordPath(collection, id),
-        token,
         signal: options.signal,
       });
     },
 
     updateRecord(collection, id, record, options = {}) {
-      return transport.request({
+      return authorizedRequest({
         method: "PATCH",
         path: recordPath(collection, id),
         body: record,
-        token,
         signal: options.signal,
       });
     },
 
     deleteRecord(collection, id, options = {}) {
-      return transport.request({
+      return authorizedRequest({
         method: "DELETE",
         path: recordPath(collection, id),
-        token,
         signal: options.signal,
       });
     },
@@ -226,7 +267,7 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
     },
 
     setToken(nextToken) {
-      updateToken(normalizeToken(nextToken));
+      return updateToken(normalizeToken(nextToken));
     },
   };
 }

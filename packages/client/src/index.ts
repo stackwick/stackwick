@@ -22,4 +22,5 @@ export type {
   RequestOptions,
   Session,
   StackwickRecord,
+  TokenStorage,
 } from "./types.js";

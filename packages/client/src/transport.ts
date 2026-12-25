@@ -7,7 +7,7 @@ import type { FetchLike } from "./types.js";
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 
-interface TransportRequest {
+export interface TransportRequest {
   method: Method;
   path: string;
   body?: unknown;
