@@ -167,6 +167,95 @@ test("npm client signs in and operates on records through the local Worker", asy
   );
 });
 
+test("npm client manages the collection catalog and snapshots as an admin", async (t) => {
+  const { createStackwickClient, StackwickApiError } = await import(
+    "../packages/client/dist/index.js"
+  );
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-client-schema-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+  const worker = await startLocalWorker(persist);
+  t.after(() => worker.dispose());
+  const client = createStackwickClient({ baseUrl: (await worker.url).origin });
+  const credentials = {
+    email: "schema-client@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+  const apiError = (status, code) => (error) =>
+    error instanceof StackwickApiError &&
+    error.status === status &&
+    error.code === code;
+
+  await assert.rejects(client.listCollections(), apiError(401, "unauthorized"));
+  await client.createRecord("__admins", {
+    ...credentials,
+    name: "Client test",
+  });
+  await client.signIn("__admins", credentials);
+  const initial = await client.listCollections();
+  assert.ok(
+    initial.collections.some(
+      ({ name, isSystem }) => name === "__admins" && isSystem,
+    ),
+  );
+
+  const created = await client.createCollection({
+    id: "create-client-notes",
+    parentRevision: initial.revision,
+    name: "client_notes",
+    kind: "base",
+    fields: [{ name: "title", type: "text", required: true }],
+  });
+  assert.equal(created.revision, "create-client-notes");
+  const definition = await client.getCollection("client_notes");
+  assert.deepEqual(definition, {
+    revision: created.revision,
+    collection: { ...created.collection, isSystem: false },
+  });
+
+  const update = {
+    id: "update-client-notes",
+    parentRevision: created.revision,
+    fields: [...created.collection.fields, { name: "body", type: "text" }],
+    indexes: created.collection.indexes,
+    rules: { list: "true" },
+  };
+  const updated = await client.updateCollection("client_notes", update);
+  assert.equal(updated.revision, update.id);
+  assert.deepEqual(updated.collection.rules, update.rules);
+  await assert.rejects(
+    client.updateCollection("client_notes", {
+      ...update,
+      id: "stale-client-update",
+    }),
+    apiError(409, "schema_conflict"),
+  );
+
+  const snapshot = await client.exportSchemaSnapshot();
+  const { rules: _rules, ...schema } = updated.collection;
+  assert.deepEqual(snapshot, { version: 1, collections: [schema] });
+  const imported = await client.importSchemaSnapshot({
+    id: "import-client-notes",
+    parentRevision: updated.revision,
+    snapshot: {
+      version: 1,
+      collections: [{ ...schema, name: "imported_notes" }],
+    },
+  });
+  assert.deepEqual(imported, {
+    revision: "import-client-notes",
+    applied: true,
+  });
+  assert.deepEqual(
+    await client.importSchemaSnapshot({
+      id: "compare-client-notes",
+      parentRevision: imported.revision,
+      snapshot,
+    }),
+    { revision: imported.revision, applied: false },
+  );
+});
+
 function isCanonicalTimestamp(value) {
   if (
     typeof value !== "string" ||

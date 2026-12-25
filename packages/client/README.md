@@ -1,6 +1,6 @@
 # @stackwick/client
 
-A dependency-free JavaScript and TypeScript client for the Stackwick HTTP API. Use it to check an instance, sign in, and work with records. Collection schema management and snapshots are available through the [HTTP API](https://github.com/stackwick/stackwick/blob/main/docs/contracts.md).
+A dependency-free JavaScript and TypeScript client for the Stackwick HTTP API. Use it to check an instance, sign in, work with records, and manage collection schemas with an admin session.
 
 ## Install from this repository
 
@@ -77,6 +77,40 @@ Every HTTP method accepts an optional final options object with an `AbortSignal`
 Record fields are strings, numbers, booleans, or `null`. Records include an `id` and the visible fields the Worker returns. A type argument such as `listRecords<Note>("notes")` describes those fields for TypeScript. The Worker enforces field validation and collection rules. The API defaults to page `1` with `25` records per page and accepts up to `100` per page.
 
 Use `client.getToken()` to read the in-memory token and `await client.setToken(token)` to replace it. `await client.setToken(null)` clears it locally without revoking the server session. If the logout request fails, the token stays available for retry.
+
+## Manage collections as an admin
+
+Sign in to `__admins` to use these methods. The Worker checks the session and enforces schema and rule validation.
+
+| Method | Result |
+| --- | --- |
+| `listCollections(options?)` | `{ revision, collections }`, including read-only system definitions |
+| `getCollection(name, options?)` | `{ revision, collection }` for one collection |
+| `createCollection(input, options?)` | `{ revision, collection }` with built-in fields populated |
+| `updateCollection(name, input, options?)` | `{ revision, collection }` after applying the schema and any rule edits |
+| `exportSchemaSnapshot(options?)` | `{ version: 1, collections }`, excluding system definitions, rules, and records |
+| `importSchemaSnapshot(input, options?)` | `{ revision, applied }`; `applied` is `false` when there are no changes |
+
+Create, update, and import all take a unique apply `id` and the destination's current `parentRevision`. For example, after signing in as an admin:
+
+```ts
+import type { StackwickClient } from "@stackwick/client";
+
+async function createNotes(client: StackwickClient) {
+  const { revision } = await client.listCollections();
+  return client.createCollection({
+    id: crypto.randomUUID(),
+    parentRevision: revision,
+    name: "notes",
+    kind: "base",
+    fields: [{ name: "title", type: "text", required: true }],
+  });
+}
+```
+
+For updates, send the complete desired `fields` and `indexes` arrays. To edit API rules, include `rules`: omit an operation to keep its rule, send `null` to clear it, or send rule source to replace it. To import, pass the exported document as `snapshot`. If an apply returns `409` (`schema_conflict`), refresh the catalog and review the change against the latest revision before retrying.
+
+Admin accounts and session rows use the existing record methods with `__admins` and `__sessions`, respectively. See the [HTTP contracts](https://github.com/stackwick/stackwick/blob/main/docs/contracts.md) for permissions and request details.
 
 ## Persist a session with your platform's storage
 

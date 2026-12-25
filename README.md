@@ -37,7 +37,7 @@ Password verifiers use peppered PBKDF2-HMAC-SHA-256 through Web Crypto with 10,0
 
 ## JavaScript and TypeScript client
 
-[`@stackwick/client`](packages/client/README.md) wraps the HTTP API for health, readiness, sign-in, and record CRUD. It keeps sessions in memory by default and accepts [custom token storage](packages/client/README.md#persist-a-session-with-your-platforms-storage) for apps such as React Native. The package can be packed locally before its first npm release.
+[`@stackwick/client`](packages/client/README.md) wraps the HTTP API for health, readiness, sign-in, record CRUD, and [admin collection management](packages/client/README.md#manage-collections-as-an-admin). It keeps sessions in memory by default and accepts [custom token storage](packages/client/README.md#persist-a-session-with-your-platforms-storage) for apps such as React Native. The package can be packed locally before its first npm release.
 
 ## Cloudflare deployment
 

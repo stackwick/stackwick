@@ -1,3 +1,13 @@
+import type {
+  CollectionApply,
+  CollectionCatalog,
+  CollectionDetails,
+  CreateCollectionInput,
+  SchemaSnapshot,
+  SchemaSnapshotImport,
+  SchemaSnapshotImportResult,
+  UpdateCollectionInput,
+} from "./collection-types.js";
 import { createTransport, type TransportRequest } from "./transport.js";
 import type {
   ClientOptions,
@@ -26,6 +36,26 @@ export interface StackwickClient {
     options?: RequestOptions,
   ): Promise<RecordType>;
   signOut(collection: string, options?: RequestOptions): Promise<null>;
+
+  listCollections(options?: RequestOptions): Promise<CollectionCatalog>;
+  getCollection(
+    collection: string,
+    options?: RequestOptions,
+  ): Promise<CollectionDetails>;
+  createCollection(
+    input: CreateCollectionInput,
+    options?: RequestOptions,
+  ): Promise<CollectionApply>;
+  updateCollection(
+    collection: string,
+    input: UpdateCollectionInput,
+    options?: RequestOptions,
+  ): Promise<CollectionApply>;
+  exportSchemaSnapshot(options?: RequestOptions): Promise<SchemaSnapshot>;
+  importSchemaSnapshot(
+    input: SchemaSnapshotImport,
+    options?: RequestOptions,
+  ): Promise<SchemaSnapshotImportResult>;
 
   createRecord<RecordType extends { id: string } = StackwickRecord>(
     collection: string,
@@ -56,6 +86,9 @@ export interface StackwickClient {
   getToken(): string | undefined;
   setToken(token: string | null | undefined): void | Promise<void>;
 }
+
+const collectionsPath = "/api/collections";
+const snapshotPath = `${collectionsPath}?format=snapshot`;
 
 function requirePathSegment(value: unknown, label: string): string {
   if (typeof value !== "string" || value.length === 0)
@@ -152,7 +185,7 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
   }
 
   function collectionPath(collection: string): string {
-    return `/api/collections/${requirePathSegment(collection, "collection")}`;
+    return `${collectionsPath}/${requirePathSegment(collection, "collection")}`;
   }
 
   function recordsPath(collection: string): string {
@@ -212,6 +245,57 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
         });
         if (token === revokedToken) await updateToken(undefined);
         return result;
+      });
+    },
+
+    listCollections(options = {}) {
+      return authorizedRequest({
+        method: "GET",
+        path: collectionsPath,
+        signal: options.signal,
+      });
+    },
+
+    getCollection(collection, options = {}) {
+      return authorizedRequest({
+        method: "GET",
+        path: collectionPath(collection),
+        signal: options.signal,
+      });
+    },
+
+    createCollection(input, options = {}) {
+      return authorizedRequest({
+        method: "POST",
+        path: collectionsPath,
+        body: input,
+        signal: options.signal,
+      });
+    },
+
+    updateCollection(collection, input, options = {}) {
+      return authorizedRequest({
+        method: "PATCH",
+        path: collectionPath(collection),
+        body: input,
+        signal: options.signal,
+      });
+    },
+
+    exportSchemaSnapshot(options = {}) {
+      return authorizedRequest({
+        method: "GET",
+        path: snapshotPath,
+        signal: options.signal,
+      });
+    },
+
+    importSchemaSnapshot(input, options = {}) {
+      return authorizedRequest({
+        method: "POST",
+        path: snapshotPath,
+        body: input,
+        signal: options.signal,
       });
     },
 
