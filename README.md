@@ -37,7 +37,7 @@ Password verifiers use peppered PBKDF2-HMAC-SHA-256 through Web Crypto with 10,0
 
 ## JavaScript and TypeScript client
 
-[`@stackwick/client`](packages/client/README.md) wraps the HTTP API for health, readiness, sign-in, and record CRUD. It lives in `packages/client` and can be packed locally before its first npm release.
+[`@stackwick/client`](packages/client/README.md) wraps the HTTP API for health, readiness, sign-in, and record CRUD. It keeps sessions in memory by default and accepts [custom token storage](packages/client/README.md#persist-a-session-with-your-platforms-storage) for apps such as React Native. The package can be packed locally before its first npm release.
 
 ## Cloudflare deployment
 
@@ -59,6 +59,7 @@ To sign out, send `POST /api/collections/__admins/auth/logout` with the current 
 
 ## Project docs
 
+- [JavaScript and TypeScript client guide](packages/client/README.md)
 - [v0.1 product scope and release gates](docs/v0.1.md)
 - [Architecture and dependency boundaries](docs/architecture.md)
 - [Collection, auth, and migration contracts](docs/contracts.md)

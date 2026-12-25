@@ -1,6 +1,10 @@
 # @stackwick/client
 
-A dependency-free JavaScript and TypeScript client for the Stackwick HTTP API. This package is not yet published. From the Stackwick repository, build and pack it locally:
+A dependency-free JavaScript and TypeScript client for the Stackwick HTTP API. Use it to check an instance, sign in, and work with records. Collection schema management and snapshots are available through the [HTTP API](https://github.com/stackwick/stackwick/blob/main/docs/contracts.md).
+
+## Install from this repository
+
+The package is not yet published to npm. From the Stackwick repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -8,32 +12,71 @@ cd packages/client
 bun pm pack
 ```
 
-Install the resulting tarball in your application with `npm install /path/to/stackwick-client-0.2.0.tgz`.
+From your application's directory, install the tarball:
+
+```sh
+npm install /path/to/stackwick/packages/client/stackwick-client-0.2.0.tgz
+```
+
+## Connect and list records
 
 ```ts
 import { createStackwickClient } from "@stackwick/client";
 
 const client = createStackwickClient({ baseUrl: "http://localhost:8787" });
+await client.health();
 await client.ready();
-
-// Supply credentials from your application.
-await client.signIn("members", { email, password });
-const account = await client.me("members");
-const page = await client.listRecords<{ id: string; title: string }>(
-  "notes",
-  { page: 1, perPage: 25 },
-);
-await client.signOut("members");
 ```
 
-The ESM package uses standard `fetch` and ships TypeScript declarations. Pass `fetch` to use your own implementation. Every HTTP method accepts an optional `signal`. In a browser, use a same-origin API URL or an origin that permits your requests via CORS.
+`health()` checks that the Worker can serve requests. `ready()` checks that its database is ready. To try the authenticated example, use an existing `members` account and a `notes` collection whose list rule permits that account. The example assumes `notes` exposes a required text field named `title`.
 
-- **Status:** `health()` checks the Worker; `ready()` checks database readiness.
-- **Records:** `listRecords(collection, opts?)`, `getRecord(collection, id)`, `createRecord(collection, fields)`, `updateRecord(collection, id, fields)`, and `deleteRecord(collection, id)`. List returns pagination metadata and `items`; delete returns `null`. Record fields are scalars or `null`. Use a TypeScript type argument for the fields your collection exposes.
-- **Auth:** `signIn(collection, credentials)` returns `{ token, expiresAt }` and keeps the bearer token in memory by default. `me(collection)` returns the current account and `signOut(collection)` revokes the current session and returns `null`. If the logout request fails, the token stays available for retry. Use `getToken()` and `setToken(token)` to manage an existing token; `setToken(null)` clears it locally. An optional `onTokenChange` callback receives token changes. Use a separate client instance per user when handling concurrent users on a server.
-- **Errors:** `StackwickApiError` exposes HTTP `status`, API `code`, `messages`, and optional `details` and `offset`. `StackwickResponseError` identifies responses outside the expected API format. Network and cancellation errors propagate from `fetch`.
+```ts
+import type { Credentials, StackwickClient } from "@stackwick/client";
 
-Collection rules and field validation are enforced by the Worker. See the [HTTP contracts](https://github.com/stackwick/stackwick/blob/main/docs/contracts.md) for the payloads and permissions.
+type Note = { id: string; title: string };
+
+async function listNotes(client: StackwickClient, credentials: Credentials) {
+  await client.signIn("members", credentials);
+  const account = await client.me("members");
+  const page = await client.listRecords<Note>("notes", { page: 1, perPage: 25 });
+  return { account, notes: page.items, totalItems: page.totalItems };
+}
+```
+
+Sign-in leaves the session active for later calls. When the user chooses to log out, call `await client.signOut("members")` with the same auth collection.
+
+## Client options
+
+| Option | Behavior |
+| --- | --- |
+| `baseUrl` | Required. The absolute HTTP(S) URL of your Stackwick instance, such as `https://api.example.com`. |
+| `token` | Optional initial bearer token. Use `null` to start signed out, even when storage is configured. |
+| `tokenStorage` | Optional [storage hooks](#persist-a-session-with-your-platforms-storage). Without them, tokens stay in memory. |
+| `fetch` | Optional Fetch-compatible function. The client uses the runtime's global `fetch` by default. |
+| `onTokenChange` | Optional callback called when the in-memory token changes. It receives the new token or `undefined` when cleared. |
+
+The package ships ESM and TypeScript declarations. In a browser, use a same-origin API URL or a deployment configured to allow your origin via CORS. When serving concurrent users, use a separate client instance per user.
+
+## Methods
+
+Every HTTP method accepts an optional final options object with an `AbortSignal` as `signal`. Methods return the API's `data` payload directly.
+
+| Method | Result |
+| --- | --- |
+| `health(options?)` | `{ status: "ok" }` |
+| `ready(options?)` | `{ ready: true }`, or an API error with code `not_ready` |
+| `signIn(collection, { email, password }, options?)` | `{ token, expiresAt }`; sets the current bearer token |
+| `me(collection, options?)` | The signed-in account's visible fields |
+| `signOut(collection, options?)` | `null`; revokes the current session and clears its token |
+| `listRecords(collection, options?)` | `{ page, perPage, totalPages, totalItems, items }`; pass `page` and `perPage` in the options object |
+| `getRecord(collection, id, options?)` | The requested record |
+| `createRecord(collection, fields, options?)` | The created record |
+| `updateRecord(collection, id, fields, options?)` | The updated record; omitting a field leaves it unchanged |
+| `deleteRecord(collection, id, options?)` | `null` |
+
+Record fields are strings, numbers, booleans, or `null`. Records include an `id` and the visible fields the Worker returns. A type argument such as `listRecords<Note>("notes")` describes those fields for TypeScript. The Worker enforces field validation and collection rules. The API defaults to page `1` with `25` records per page and accepts up to `100` per page.
+
+Use `client.getToken()` to read the in-memory token and `await client.setToken(token)` to replace it. `await client.setToken(null)` clears it locally without revoking the server session. If the logout request fails, the token stays available for retry.
 
 ## Persist a session with your platform's storage
 
@@ -62,3 +105,27 @@ const account = await client.me("members");
 The client reads storage before its first request that can use a bearer token. An explicit initial `token` (including `null`) bypasses that read. `client.getToken()` only returns the current in-memory token; it doesn't trigger a read. Sign-in saves the new token, successful sign-out sends `null` to clear storage, and `await client.setToken(token)` changes both memory and storage.
 
 Storage errors reject the operation that called the hook. A failed read can be retried on the next request. A failed write leaves the in-memory change in place; retry with `await client.setToken(client.getToken() ?? null)`. This also lets you retry clearing storage after the server has already revoked the session. Restoring a token does not extend its server-side expiry.
+
+## Handle errors
+
+- `StackwickApiError` represents an API rejection. Use its HTTP `status` and API `code` for decisions, and `messages` or optional `details` for user feedback. Rule diagnostics may also include `offset`.
+- `StackwickResponseError` represents a response the client can't interpret, such as a proxy returning HTML. It includes `status` and `reason` (`invalid_json` or `invalid_envelope`).
+- Network and cancellation errors propagate from `fetch`. Token storage errors propagate from the storage hooks.
+
+For example, to check whether a saved session is still usable when the app starts:
+
+```ts
+import { StackwickApiError, type StackwickClient } from "@stackwick/client";
+
+async function restoreMember(client: StackwickClient) {
+  try {
+    return await client.me("members");
+  } catch (error) {
+    if (error instanceof StackwickApiError && error.status === 401) {
+      await client.setToken(null);
+      return null; // Show the sign-in screen.
+    }
+    throw error;
+  }
+}
+```
