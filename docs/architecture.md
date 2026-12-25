@@ -12,10 +12,13 @@ Modular monolith. One deployable Worker, feature-first TypeScript modules, thin 
 | `src/schema/` | JSON schema snapshots, validation, SQL compilation, revision checks and atomic apply | Dashboard state or cloud credentials |
 | `src/platform/d1/` | D1-specific query/transaction mechanics | Product policy |
 | `dashboard/` | Same-origin operator UI | Direct D1 access, second validation/authorization implementation |
+| `packages/client/` | JavaScript and TypeScript wrapper for the HTTP API | Worker internals, validation and authorization policy |
 
 ## Collection API
 
 Every collection, whether base, auth, or system, uses one collection API and the same authorization model. Collection kind and access rules apply invariants and permissions through the target collection; they do not add separate routes or operations. Authorization evaluates the resolved session context, the requested operation, and the collection's policy. System collection rules and schema invariants apply to every caller.
+
+The [HTTP contracts](contracts.md) are the shared interface for client libraries in any language. The JavaScript client depends only on that interface and standard Fetch APIs.
 
 Request middleware resolves the bearer token into a session context containing the auth collection and account record. The HTTP boundary extracts parameters, query values, and JSON, then maps typed record API results to responses. The record API resolves the session, operation, collection, and stored rule. Application rules compile to parameterized SQL predicates when saved; the record query carries that predicate alongside live-session and schema-revision checks so D1 evaluates the policy in the same statement as pagination or writes. Unset rules and system collections require a live superuser session, except that the stored `__admins.create` rule is evaluated for anonymous callers so its `empty(__admins)` guard can create the first admin atomically. Live superusers bypass application rules, and the last admin cannot be deleted.
 

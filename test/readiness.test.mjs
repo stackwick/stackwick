@@ -121,6 +121,40 @@ function applyLocalMigrations(persist) {
   ]);
 }
 
+test("npm client signs in and operates on records through the local Worker", async (t) => {
+  const { createStackwickClient, StackwickApiError } = await import(
+    "../packages/client/dist/index.js"
+  );
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-client-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+  const worker = await startLocalWorker(persist);
+  t.after(() => worker.dispose());
+  const client = createStackwickClient({ baseUrl: (await worker.url).origin });
+  const credentials = {
+    email: "client@example.test",
+    password: randomBytes(24).toString("base64url"),
+  };
+
+  assert.deepEqual(await client.health(), { status: "ok" });
+  assert.deepEqual(await client.ready(), { ready: true });
+  const admin = await client.createRecord("__admins", {
+    ...credentials,
+    name: "Client test",
+  });
+  await client.signIn("__admins", credentials);
+  assert.deepEqual(await client.me("__admins"), admin);
+  assert.deepEqual((await client.listRecords("__admins")).items, [admin]);
+  await client.signOut("__admins");
+  await assert.rejects(
+    client.me("__admins"),
+    (error) =>
+      error instanceof StackwickApiError &&
+      error.status === 401 &&
+      error.code === "unauthorized",
+  );
+});
+
 function isCanonicalTimestamp(value) {
   if (
     typeof value !== "string" ||

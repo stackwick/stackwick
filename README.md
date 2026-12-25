@@ -35,6 +35,10 @@ Password verifiers use peppered PBKDF2-HMAC-SHA-256 through Web Crypto with 10,0
 
 `bun run dev` builds the React/Vite dashboard into `dashboard/build/` and serves it from the Worker at `/_/`. On an instance with no admin, choose **Create first admin** to name the initial account and sign in. Once an admin exists, setup closes and the form returns to sign-in. The bearer token stays in React memory and is sent only to the same-origin HTTP API. Browse and manage records in the right-side drawer. System collections include `__admins` and `__sessions`; use `__sessions` to inspect, revoke, or delete sessions without a separate session API. Use **New collection** to define a collection, **Collection settings** to edit fields, indexes, and API rules, or **Schema snapshots** to export definitions or preview and apply an import. See the [HTTP API](docs/contracts.md) and [dashboard design direction](docs/dashboard-design.md).
 
+## JavaScript and TypeScript client
+
+[`@stackwick/client`](packages/client/README.md) wraps the HTTP API for health, readiness, sign-in, and record CRUD. It lives in `packages/client` and can be packed locally before its first npm release.
+
 ## Cloudflare deployment
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/stackwick/stackwick)

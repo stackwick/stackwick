@@ -4,6 +4,7 @@
       "**",
       "!node_modules",
       "!dist",
+      "!packages/client/dist",
       "!dashboard/build",
       "!.wrangler",
       "!bun.lock",
