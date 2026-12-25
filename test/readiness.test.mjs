@@ -153,7 +153,7 @@ const passwordField = {
   type: "text",
   required: true,
   hidden: true,
-  checks: { minLength: 6, maxLength: 256 },
+  checks: { minLength: 8, maxLength: 256 },
 };
 const authStorageFields = [
   ...builtInCatalogFields,
@@ -553,20 +553,20 @@ test("the first admin can be created while __admins is empty and the last admin 
   const shortPassword = await createAdmin({
     name: "First Admin",
     email: "first@example.test",
-    password: "short",
+    password: "1234567",
   });
   assert.equal(shortPassword.status, 400);
   assert.deepEqual(await shortPassword.envelope(), {
     data: null,
     error: {
       code: "invalid_credentials",
-      message: ["Password must be at least 6 characters."],
+      message: ["Password must be at least 8 characters."],
       details: [{ field: "password", code: "min_length" }],
     },
   });
   const invalidAdmin = await createAdmin({
     email: "not-an-email",
-    password: "short",
+    password: "1234567",
   });
   assert.equal(invalidAdmin.status, 400);
   assert.deepEqual(await invalidAdmin.envelope(), {
@@ -575,7 +575,7 @@ test("the first admin can be created while __admins is empty and the last admin 
       code: "invalid_credentials",
       message: [
         "Enter a valid email address, such as name@example.com.",
-        "Password must be at least 6 characters.",
+        "Password must be at least 8 characters.",
         "Name is required.",
       ],
       details: [
@@ -654,7 +654,7 @@ test("the first admin can be created while __admins is empty and the last admin 
     {
       name: "界".repeat(120),
       email: "second@example.test",
-      password: secondPassword.slice(0, 6),
+      password: secondPassword.slice(0, 8),
     },
     token,
   );
@@ -665,7 +665,7 @@ test("the first admin can be created while __admins is empty and the last admin 
     (
       await post("/api/collections/__admins/auth-with-password", {
         email: "second@example.test",
-        password: secondPassword.slice(0, 6),
+        password: secondPassword.slice(0, 8),
       })
     ).status,
     200,

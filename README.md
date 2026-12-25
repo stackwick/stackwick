@@ -43,7 +43,7 @@ The button targets the backend repository and is pending a clean-account smoke t
 
 ## Admin accounts
 
-Admin records use the same `/api/collections/__admins/records` routes as every other collection. Migrations do not create an admin account.
+Admin records use the same `/api/collections/__admins/records` routes as every other collection. Migrations do not create an admin account. New admin passwords and passwords in newly created auth collections must be at least 8 characters by default; existing accounts still sign in after policy changes.
 
 While `__admins` is empty, the create rule installed by the initial bootstrap migration permits `POST /api/collections/__admins/records` without a session and a body containing `name`, `email`, and `password`. The insert checks emptiness atomically, so only one first admin can be created. After that, admin creation requires a live admin session, and deleting the last admin returns `409` with `last_admin`. The dashboard exposes the same first-admin flow under **Create first admin**.
 

@@ -75,7 +75,7 @@ test("initial migration installs system catalogs and preserves system protection
         type: "text",
         required: true,
         hidden: true,
-        checks: { minLength: 6, maxLength: 256 },
+        checks: { minLength: 8, maxLength: 256 },
       },
     ],
   );
