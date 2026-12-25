@@ -20,7 +20,7 @@
   "cloudflare": {
     "bindings": {
       "PASSWORD_PEPPER": {
-        "description": "Secret pepper mixed into password verifiers. Generate a stable random value with `openssl rand -base64 32` (at least 32 bytes). Changing it later invalidates existing passwords until they are reset."
+        "description": "Secret pepper mixed into password verifiers. Must be non-empty; strongly recommended to use a stable random value from `openssl rand -base64 32`. Changing it later invalidates existing passwords until they are reset."
       }
     }
   },

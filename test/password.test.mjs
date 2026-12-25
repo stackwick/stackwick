@@ -103,18 +103,26 @@ test("verifier upgrade detection covers legacy and weaker peppered verifiers", a
   assert.equal(needsPasswordVerifierUpgrade(undefined), false);
 });
 
-test("peppered verifiers fail closed without a sufficiently long pepper", async () => {
+test("peppered verifiers accept any non-empty pepper and reject missing or empty values", async () => {
   const verifier = await createPasswordVerifier(password, pepper);
-  await assert.rejects(verifyPassword(password, verifier), /PASSWORD_PEPPER/);
-  await assert.rejects(
-    verifyPassword(password, verifier, "too-short"),
-    /PASSWORD_PEPPER/,
+  const shortVerifier = await createPasswordVerifier(password, "x");
+  assert.equal(await verifyPassword(password, shortVerifier, "x"), true);
+  assert.equal(
+    await verifyPassword("wrong password", shortVerifier, "x"),
+    false,
   );
-  await assert.rejects(createPasswordVerifier(password), /PASSWORD_PEPPER/);
-  await assert.rejects(
-    createPasswordVerifier(password, "too-short"),
-    /PASSWORD_PEPPER/,
-  );
+  assert.equal(await verifyPassword(password, shortVerifier, "y"), false);
+  assert.equal(await verifyPassword(password, verifier, "x"), false);
+  for (const invalid of [undefined, ""]) {
+    await assert.rejects(
+      verifyPassword(password, verifier, invalid),
+      /PASSWORD_PEPPER/,
+    );
+    await assert.rejects(
+      createPasswordVerifier(password, invalid),
+      /PASSWORD_PEPPER/,
+    );
+  }
 });
 
 test("malformed and unsupported verifiers fail", async () => {

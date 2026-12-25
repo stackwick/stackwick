@@ -1030,8 +1030,57 @@ test("legacy scrypt verifiers upgrade after a successful sign-in", async (t) => 
   );
 });
 
-test("password login fails closed when the configured pepper is too short", async (t) => {
-  const persist = await mkdtemp(join(tmpdir(), "stackwick-pepper-"));
+test("short non-empty peppers work for password login and legacy upgrades", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-short-pepper-"));
+  t.after(() => rm(persist, { recursive: true, force: true }));
+  await applyLocalMigrations(persist);
+
+  const password = randomBytes(24).toString("base64url");
+  const shortPepper = "too-short";
+  await seedAdmin(persist, {
+    email: "pepper@example.test",
+    password,
+    name: "Pepper Admin",
+    verifier: unpepperedPbkdf2Verifier(password),
+  });
+  const worker = await startLocalWorker(persist, {
+    PASSWORD_PEPPER: { type: "secret_text", value: shortPepper },
+  });
+  try {
+    const response = await worker.fetch(
+      new URL("/api/collections/__admins/auth-with-password", await worker.url),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "pepper@example.test", password }),
+      },
+    );
+    assert.equal(response.status, 200);
+  } finally {
+    await worker.dispose();
+  }
+
+  const { stdout } = await run("wrangler", [
+    "d1",
+    "execute",
+    "DB",
+    "--local",
+    "--persist-to",
+    persist,
+    "--json",
+    "--command",
+    "SELECT password_verifier FROM __admins WHERE email = 'pepper@example.test'",
+  ]);
+  const [stored] = JSON.parse(stdout)[0].results;
+  assert.match(stored.password_verifier, /^pbkdf2-sha256-pepper-v1\$10000\$/);
+  assert.equal(
+    await verifyPassword(password, stored.password_verifier, shortPepper),
+    true,
+  );
+});
+
+test("password login fails closed when the configured pepper is empty", async (t) => {
+  const persist = await mkdtemp(join(tmpdir(), "stackwick-empty-pepper-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
 
@@ -1043,7 +1092,7 @@ test("password login fails closed when the configured pepper is too short", asyn
     verifier: unpepperedPbkdf2Verifier(password),
   });
   const worker = await startLocalWorker(persist, {
-    PASSWORD_PEPPER: { type: "secret_text", value: "too-short" },
+    PASSWORD_PEPPER: { type: "secret_text", value: "" },
   });
   try {
     const login = async (email) =>

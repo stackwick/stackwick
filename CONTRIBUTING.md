@@ -6,7 +6,7 @@ Use Node.js `24.18.0` from `.node-version` and Bun `1.3.14` from `package.json`.
 
 1. Run `bun run wrangler whoami` to identify the signed-in Cloudflare account. For a user with multiple accounts, set `CLOUDFLARE_ACCOUNT_ID` to the intended account in your shell.
 2. Run `bun run wrangler d1 list` under that account and confirm the intended database name and ID. Copy `wrangler.jsonc` to the gitignored `wrangler.local.jsonc`, then set the `DB` binding's `database_name` and `database_id` in the copy.
-3. Set the required pepper before deploying: `bun run wrangler secret put PASSWORD_PEPPER --config wrangler.local.jsonc`, entering a stable value from `openssl rand -base64 32` (at least 32 bytes). Changes to the pepper invalidate existing peppered password verifiers.
+3. Set the required pepper before deploying: `bun run wrangler secret put PASSWORD_PEPPER --config wrangler.local.jsonc`. Any non-empty value is accepted, but a stable random value from `openssl rand -base64 32` is strongly recommended. Changes to the pepper invalidate existing peppered password verifiers.
 4. Run `bun run build:dashboard` to build the dashboard assets. To deploy to that remote target explicitly, run `bun run wrangler d1 migrations apply DB --remote --config wrangler.local.jsonc`, and finally `bun run wrangler deploy --config wrangler.local.jsonc`. Check `/ready` and `/_/` on the returned Worker URL.
 
 Cloudflare Workers Builds uses the `deploy` script with the configuration provisioned by the button. The local development, check, and dry-run build commands use local resources.

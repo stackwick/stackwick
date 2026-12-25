@@ -3,7 +3,6 @@ import { scrypt, timingSafeEqual } from "node:crypto";
 
 const saltBytes = 16;
 const hashBytes = 32;
-const minimumPasswordPepperBytes = 32;
 // Tuned to stay under the free Workers 10 ms CPU limit on a local host.
 const passwordVerifierIterations = 10_000;
 // Bound stored work factors so a corrupt verifier cannot pin CPU.
@@ -61,13 +60,8 @@ function deriveScryptKey(password: string, salt: Buffer): Promise<Buffer> {
 }
 
 export function requirePasswordPepper(pepper: string | undefined): string {
-  if (
-    typeof pepper !== "string" ||
-    passwordEncoder.encode(pepper).length < minimumPasswordPepperBytes
-  ) {
-    throw new Error(
-      `PASSWORD_PEPPER must contain at least ${minimumPasswordPepperBytes} bytes`,
-    );
+  if (typeof pepper !== "string" || pepper.length === 0) {
+    throw new Error("PASSWORD_PEPPER must be a non-empty string");
   }
   return pepper;
 }

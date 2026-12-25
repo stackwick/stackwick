@@ -1,4 +1,4 @@
 # Copy to .dev.vars for local development and replace the placeholder.
-# Generate a stable secret with: openssl rand -base64 32
-# Values shorter than 32 bytes are rejected.
+# Strongly recommended: generate a stable random secret with: openssl rand -base64 32
+# Non-empty values are accepted; empty values are rejected.
 PASSWORD_PEPPER=replace-me

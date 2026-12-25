@@ -21,7 +21,7 @@ Use Node.js `24.18.0` and Bun `1.3.14`.
 ```sh
 bun install --frozen-lockfile
 cp .dev.vars.example .dev.vars
-# Replace the PASSWORD_PEPPER placeholder in .dev.vars with the output of:
+# Strongly recommended: replace the PASSWORD_PEPPER placeholder with:
 openssl rand -base64 32
 bun run db:migrate:local
 bun run dev
@@ -29,7 +29,7 @@ bun run dev
 
 JSON responses use a `{ data, error }` envelope. `GET http://localhost:8787/api/health` returns `200` with `data.status: "ok"` whenever the Worker can serve requests. `GET http://localhost:8787/ready` returns `200` with `data.ready: true` after the bootstrap migrations and `503` with `error.code: "not_ready"` if the required schema is missing or D1 is unavailable. Run `bun run db:migrate:local` to apply the bootstrap migration. Local D1 state created from an earlier pre-release migration history must be recreated. See the [API response format](docs/contracts.md#response-format).
 
-Password verifiers use peppered PBKDF2-HMAC-SHA-256 through Web Crypto with 10,000 iterations, measuring about 3 ms locally to fit below the free Workers 10 ms CPU limit. The `PASSWORD_PEPPER` Worker secret must be at least 32 bytes and stable; it is mixed with `HMAC-SHA-256` before PBKDF2 and never stored in D1. Unpeppered PBKDF2, weaker peppered PBKDF2, and legacy scrypt verifiers remain accepted and outdated ones are upgraded on the next successful login; stronger unpeppered work factors are not downgraded. Missing or short peppers fail password login and password changes closed with `503`; changing the pepper later invalidates existing peppered passwords. Verify timing on the target Workers plan and raise the work factor on deployments with larger CPU budgets. Run `bun run benchmark:password` to compare local PBKDF2 timings with legacy scrypt verification; use a host with similar CPU characteristics to the target Workers plan when tuning costs.
+Password verifiers use peppered PBKDF2-HMAC-SHA-256 through Web Crypto with 10,000 iterations, measuring about 3 ms locally to fit below the free Workers 10 ms CPU limit. The `PASSWORD_PEPPER` Worker secret must be non-empty and stable; a random 32-byte value from `openssl rand -base64 32` is strongly recommended because short or predictable values weaken offline-attack resistance. It is mixed with `HMAC-SHA-256` before PBKDF2 and never stored in D1. Unpeppered PBKDF2, weaker peppered PBKDF2, and legacy scrypt verifiers remain accepted and outdated ones are upgraded on the next successful login; stronger unpeppered work factors are not downgraded. Missing or empty peppers fail password login and password changes closed with `503`; changing the pepper later invalidates existing peppered passwords. Verify timing on the target Workers plan and raise the work factor on deployments with larger CPU budgets. Run `bun run benchmark:password` to compare local PBKDF2 timings with legacy scrypt verification; use a host with similar CPU characteristics to the target Workers plan when tuning costs.
 
 ## Operator dashboard
 
@@ -39,7 +39,7 @@ Password verifiers use peppered PBKDF2-HMAC-SHA-256 through Web Crypto with 10,0
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/stackwick/stackwick)
 
-The button targets the backend repository and is pending a clean-account smoke test. The setup screen prompts for the `PASSWORD_PEPPER` Worker secret declared in `.dev.vars.example`; enter a stable random value generated with `openssl rand -base64 32`. Verify the selected account and D1 database before authorizing the build. Existing deployments must set the secret with `wrangler secret put PASSWORD_PEPPER` before deploying this version; otherwise password-backed operations return `503` until a valid secret is configured. For manual deployment, see [Contributing](/CONTRIBUTING.md#manual-cloudflare-target).
+The button targets the backend repository and is pending a clean-account smoke test. The setup screen prompts for the `PASSWORD_PEPPER` Worker secret declared in `.dev.vars.example`; a stable random value generated with `openssl rand -base64 32` is strongly recommended. Verify the selected account and D1 database before authorizing the build. Existing deployments must set a non-empty secret with `wrangler secret put PASSWORD_PEPPER` before deploying this version; otherwise password-backed operations return `503` until a secret is configured. For manual deployment, see [Contributing](/CONTRIBUTING.md#manual-cloudflare-target).
 
 ## Admin accounts
 
