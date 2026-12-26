@@ -1,6 +1,6 @@
 {
   "name": "@stackwick/client",
-  "version": "0.2.0",
+  "version": "0.3.0-rc.1",
   "description": "Typed JavaScript client for the Stackwick HTTP API",
   "license": "Apache-2.0",
   "type": "module",
