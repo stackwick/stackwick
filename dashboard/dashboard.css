@@ -550,6 +550,42 @@ input[type="file"]::file-selector-button {
   padding: 0.9rem 1.15rem;
   border-bottom: 1px solid var(--border);
 }
+.record-browse {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.6rem 1.1rem;
+  border-bottom: 1px solid var(--border);
+}
+.record-browse-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.record-browse-actions :where(.badge) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.record-browse form:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+  align-items: start;
+  gap: 0.55rem;
+}
+.record-browse :where(form) > button {
+  justify-self: start;
+  align-self: end;
+}
+.record-browse form .errors {
+  grid-column: 1 / -1;
+}
+.record-browse .check-caption {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
 .collection-title > div {
   display: flex;
   align-items: center;

@@ -26,7 +26,7 @@ Record field checks use detail codes `required`, `invalid_type`, `not_allowed`, 
 
 | HTTP status | Error codes |
 | --- | --- |
-| `400` | `invalid_json`, `invalid_collection`, `invalid_snapshot`, `invalid_rule`, `invalid_rule_query`, `invalid_record`, `invalid_credentials`, `invalid_pagination` |
+| `400` | `invalid_json`, `invalid_collection`, `invalid_snapshot`, `invalid_rule`, `invalid_rule_query`, `invalid_record`, `invalid_credentials`, `invalid_pagination`, `invalid_list_query` |
 | `401` | `unauthorized`, `invalid_credentials` |
 | `404` | `not_found`, `collection_not_found`, `record_not_found` |
 | `409` | `create_conflict`, `update_conflict`, `schema_conflict`, `last_admin`, `relation_conflict` |
@@ -67,6 +67,10 @@ Every record route applies to every collection in the catalog, including auth co
 ### List records
 
 `GET /api/collections/:collection/records` applies the stored `list` rule before counting and pagination. An unset rule or a system collection requires a live superuser session. Live superusers bypass application rules. It accepts positive integer `page` and `perPage` query parameters, defaulting to `1` and `25`. Page size is limited to `100`. Invalid pagination yields `400`. Unknown collections yield `404` for superusers and `401` for other callers.
+
+For one exact filter, send `filterField` and `filterValue`. The value is a URL-encoded JSON scalar matching the field's type: for example, `filterField=title&filterValue=%22Draft%22` matches the text `Draft`, `filterField=done&filterValue=false` matches a boolean, and `filterValue=null` matches null on a nullable field. Text comparisons are case-sensitive, without wildcards. Filters apply alongside the List rule before both counting and pagination.
+
+For one sort, send `sort` with a field name and optionally `direction=asc` (default) or `direction=desc`. Sort ties use ascending record ID; ascending sorts place nulls first and descending sorts place them last. Without `sort`, the existing default order applies. Both features accept the record ID and visible fields, including relation IDs; hidden fields and credentials are excluded even for superusers. Invalid combinations, values, or repeated filter and sort parameters return `400` with `invalid_list_query`.
 
 The response is `{ page, perPage, totalItems, totalPages, items }`. `items` holds the projected records. A page beyond the last page returns an empty `items` array and the collection's totals. An empty collection has zero total pages. A schema save that overlaps the list request can yield `409`. Retry the list against the updated schema.
 

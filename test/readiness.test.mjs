@@ -586,6 +586,17 @@ test("saved rules scope record operations and pagination totals to the owner", a
   );
   assert.equal(filtered.status, 200);
   assert.equal((await filtered.json()).totalItems, 0);
+  const filterQuery = new URLSearchParams({
+    filterField: "id",
+    filterValue: JSON.stringify(bob.note),
+  });
+  const ruleAndFilter = await request(
+    "GET",
+    `/notes/records?${filterQuery}`,
+    alice.token,
+  );
+  assert.equal(ruleAndFilter.status, 200);
+  assert.deepEqual((await ruleAndFilter.json()).items, []);
   const duplicate = await request(
     "GET",
     "/notes/records?note=a&note=b",
@@ -1694,6 +1705,90 @@ test("an admin can create a base record using its applied field definitions", as
     assert.equal((await list("missing")).status, 404);
     assert.equal((await list("notes", token, "?page=0")).status, 400);
     assert.equal((await list("notes", token, "?perPage=101")).status, 400);
+    for (const invalid of [
+      "?filterField=title",
+      "?filterField=rank&filterValue=%222%22",
+      "?sort=title&direction=other",
+      "?sort=title&sort=rank",
+      "?sort=private_note",
+    ]) {
+      const rejected = await list("notes", token, invalid);
+      assert.equal(rejected.status, 400);
+      await assertError(rejected, "invalid_list_query");
+    }
+    for (const [collection, field] of [
+      ["notes", "private_note"],
+      ["__admins", "email"],
+      ["__sessions", "token_verifier"],
+    ]) {
+      const rejected = await list(
+        collection,
+        token,
+        `?filterField=${field}&filterValue=%22private%22`,
+      );
+      assert.equal(rejected.status, 400);
+      await assertError(rejected, "invalid_list_query");
+    }
+
+    const second = await create({ title: "Second", done: true, rank: 10 });
+    const third = await create({ title: "Third", done: true, rank: 10 });
+    const last = await create({
+      title: `Match "only" & %_`,
+      done: true,
+      rank: 20,
+    });
+    for (const response of [second, third, last])
+      assert.equal(response.status, 201);
+    const tied = [(await second.json()).id, (await third.json()).id].sort();
+    const lastId = (await last.json()).id;
+    const ordered = await list(
+      "notes",
+      token,
+      "?sort=rank&direction=desc&perPage=3",
+    );
+    assert.equal(ordered.status, 200);
+    assert.deepEqual(
+      (await ordered.json()).items.map(({ id }) => id),
+      [lastId, ...tied],
+    );
+    const first = await list(
+      "notes",
+      token,
+      "?sort=rank&direction=asc&perPage=1",
+    );
+    assert.equal((await first.json()).items[0].id, record.id);
+    for (const [field, value, ids] of [
+      ["id", lastId, [lastId]],
+      ["title", `Match "only" & %_`, [lastId]],
+      ["title", `match "only" & %_`, []],
+      ["done", false, [record.id]],
+      ["rank", null, [record.id]],
+      ["rank", 10, tied],
+    ]) {
+      const query = new URLSearchParams({
+        filterField: field,
+        filterValue: JSON.stringify(value),
+        sort: "id",
+        perPage: "2",
+      });
+      const response = await list("notes", token, `?${query}`);
+      assert.equal(response.status, 200);
+      const { totalItems, totalPages, items } = await response.json();
+      assert.deepEqual(
+        [totalItems, totalPages, items.map(({ id }) => id)],
+        [ids.length, Math.ceil(ids.length / 2), ids],
+      );
+    }
+    for (const id of [...tied, lastId]) {
+      const removed = await worker.fetch(
+        new URL(`/api/collections/notes/records/${id}`, origin),
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      assert.equal(removed.status, 200);
+    }
 
     const patch = (name, body) =>
       worker.fetch(new URL(`/api/collections/${name}`, origin), {

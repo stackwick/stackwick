@@ -68,13 +68,15 @@ Every HTTP method accepts an optional final options object with an `AbortSignal`
 | `authWithPassword(collection, { email, password }, options?)` | `{ token, expiresAt }`; sets the current bearer token |
 | `me(collection, options?)` | The signed-in account's visible fields |
 | `signOut(collection, options?)` | `null`; revokes the current session and clears its token |
-| `listRecords(collection, options?)` | `{ page, perPage, totalPages, totalItems, items }`; pass `page` and `perPage` in the options object |
+| `listRecords(collection, options?)` | `{ page, perPage, totalPages, totalItems, items }`; options include `page`, `perPage`, `filter`, and `sort` |
 | `getRecord(collection, id, options?)` | The requested record |
 | `createRecord(collection, fields, options?)` | The created record |
 | `updateRecord(collection, id, fields, options?)` | The updated record; omitting a field leaves it unchanged |
 | `deleteRecord(collection, id, options?)` | `null` |
 
 Record fields are strings, numbers, booleans, or `null`. Records include an `id` and the visible fields the Worker returns. A type argument such as `listRecords<Note>("notes")` describes those fields for TypeScript. The Worker enforces field validation and collection rules. The API defaults to page `1` with `25` records per page and accepts up to `100` per page.
+
+Use `filter: { field: "done", value: false }` for an exact field match, or set `field: "id"` to find a specific record. Use `sort: { field: "created_at", direction: "desc" }` to order matches by a visible field. Filtering happens before pagination and the total count.
 
 Use `client.getToken()` to read the in-memory token and `await client.setToken(token)` to replace it. `await client.setToken(null)` clears it locally without revoking the server session. If the logout request fails, the token stays available for retry.
 

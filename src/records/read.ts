@@ -2,6 +2,8 @@ import type { RecordPolicy } from "../authorization/record-rules";
 import type { WritableRecordCollection } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import { currentSchemaRevisionSql } from "../schema/revision";
+import type { InputIssue } from "../validation";
+import { type RecordListOptions, selectRecordList } from "./list-options";
 import type { RecordPage } from "./pagination";
 import {
   projectCollectionRecord,
@@ -31,12 +33,26 @@ export async function listCollectionRecords(
   target: WritableRecordCollection,
   { page, perPage, offset }: RecordPage,
   { gate, filter }: RecordPolicy,
-): Promise<RecordList | "schema_conflict" | "unauthorized"> {
+  options: RecordListOptions,
+): Promise<
+  RecordList | { issues: InputIssue[] } | "schema_conflict" | "unauthorized"
+> {
   const { table, columns, fields } = recordSelection(target);
-  const order = target.catalogFields.some(({ name }) => name === "created_at")
+  const selection = selectRecordList(fields, options);
+  if (selection.issues) return { issues: selection.issues };
+  const defaultOrder = target.catalogFields.some(
+    ({ name }) => name === "created_at",
+  )
     ? "created_at DESC, id ASC"
     : "id ASC";
   const revision = target.revision;
+  const where = `WHERE ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql}) AND (${selection.value.predicate})`;
+  const bindings = [
+    revision,
+    ...gate.bindings,
+    ...filter.bindings,
+    ...selection.value.bindings,
+  ];
   const [state, count, records] = await db.batch([
     db
       .prepare(
@@ -45,18 +61,17 @@ export async function listCollectionRecords(
       .bind(...gate.bindings),
     db
       .prepare(
-        `SELECT count(*) AS totalItems FROM "${table}" AS rule_record
-         WHERE ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql})`,
+        `SELECT count(*) AS totalItems FROM "${table}" AS rule_record ${where}`,
       )
-      .bind(revision, ...gate.bindings, ...filter.bindings),
+      .bind(...bindings),
     db
       .prepare(`
         SELECT ${columns} FROM "${table}" AS rule_record
-        WHERE ${currentSchemaRevisionSql} = ? AND (${gate.sql}) AND (${filter.sql})
-        ORDER BY ${order}
+        ${where}
+        ORDER BY ${selection.value.order ?? defaultOrder}
         LIMIT ? OFFSET ?
       `)
-      .bind(revision, ...gate.bindings, ...filter.bindings, perPage, offset),
+      .bind(...bindings, perPage, offset),
   ]);
   const current = state.results[0] as
     | { revision: string; authorized: number }

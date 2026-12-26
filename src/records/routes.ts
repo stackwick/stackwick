@@ -19,6 +19,7 @@ import {
   updateCollectionRecord,
   viewCollectionRecord,
 } from "./api";
+import { parseRecordListOptions } from "./list-options";
 import { parseRecordPage } from "./pagination";
 
 interface RecordRouteEnvironment {
@@ -84,10 +85,17 @@ recordRoutes.get("/:collection/records", async (context) => {
     if (page.issues) {
       return apiError(context, "invalid_pagination", { details: page.issues });
     }
+    const request = getRecordRequest(context);
+    const options = parseRecordListOptions(request.ruleRequest.query);
+    if (options.issues)
+      return apiError(context, "invalid_list_query", {
+        details: options.issues,
+      });
     const result = await listCollectionRecords(
-      getRecordRequest(context),
+      request,
       context.req.param("collection"),
       page.value,
+      options.value,
     );
     return respond(context, result);
   } catch {

@@ -72,6 +72,8 @@ test("client sends documented requests and returns typed envelope data", async (
     await client.listRecords("team_notes", {
       page: 2,
       perPage: 50,
+      filter: { field: "title", value: 'A+B & "C"' },
+      sort: { field: "created_at", direction: "desc" },
       signal: controller.signal,
     }),
     {
@@ -109,7 +111,7 @@ test("client sends documented requests and returns typed envelope data", async (
       ["POST", "https://stackwick.test/api/collections/team_notes/records"],
       [
         "GET",
-        "https://stackwick.test/api/collections/team_notes/records?page=2&perPage=50",
+        "https://stackwick.test/api/collections/team_notes/records?page=2&perPage=50&filterField=title&filterValue=%22A%2BB+%26+%5C%22C%5C%22%22&sort=created_at&direction=desc",
       ],
       [
         "GET",

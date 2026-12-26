@@ -43,6 +43,8 @@ export interface RequestOptions {
 export interface ListRecordsOptions extends RequestOptions {
   page?: number;
   perPage?: number;
+  filter?: { field: string; value: RecordValue };
+  sort?: { field: string; direction?: "asc" | "desc" };
 }
 
 export interface TokenStorage {

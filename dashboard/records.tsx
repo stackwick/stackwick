@@ -1,17 +1,15 @@
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import type {
   Collection,
-  RecordPage,
   RecordValue,
   StackwickClient,
   StackwickRecord,
 } from "./api";
+import {
+  RecordBrowseControls,
+  type RecordBrowseOptions,
+} from "./record-browse-controls";
 import { RecordForm } from "./record-form";
 import { RecordRequests } from "./record-requests";
 
@@ -28,17 +26,16 @@ export function Records({
   const [record, setRecord] = useState<StackwickRecord | null>(null);
   const [creating, setCreating] = useState(false);
   const [showRequests, setShowRequests] = useState(false);
+  const [browse, setBrowse] = useState<RecordBrowseOptions>({});
   const client = useQueryClient();
-  const recordPages = ["records", collection.name];
-  const result = useQuery({
-    queryKey: [...recordPages, page],
-    queryFn: ({ signal }) => api.listRecords(collection.name, { page, signal }),
-    placeholderData: keepPreviousData,
-  });
   // Hidden fields, including the session verifier, never appear in record responses.
   const visible = collection.fields.filter(
     ({ name, hidden }) =>
-      !hidden &&
+      (name === "id" || !hidden) &&
+      !(
+        collection.kind === "auth" &&
+        ["email", "password", "password_verifier"].includes(name)
+      ) &&
       !(collection.name === "__sessions" && name === "token_verifier"),
   );
   const recordFields = [
@@ -46,6 +43,23 @@ export function Records({
     ...visible.filter(({ name, generated }) => name !== "id" && !generated),
     ...visible.filter(({ generated }) => generated),
   ];
+  const options = {
+    filter: visible.some(({ name }) => name === browse.filter?.field)
+      ? browse.filter
+      : undefined,
+    sort: visible.some(({ name }) => name === browse.sort?.field)
+      ? browse.sort
+      : undefined,
+  };
+  const browseKey = JSON.stringify([options.filter, options.sort]);
+  const recordPages = ["records", collection.name];
+  const result = useQuery({
+    queryKey: [...recordPages, browseKey, page],
+    queryFn: ({ signal }) =>
+      api.listRecords(collection.name, { ...options, page, signal }),
+    placeholderData: (previous, query) =>
+      query?.queryKey[2] === browseKey ? previous : undefined,
+  });
   const data = result.data;
   const pageOffset = data ? (data.page - 1) * data.perPage : 0;
   const availablePage =
@@ -84,7 +98,7 @@ export function Records({
           >
             Refresh
           </button>
-          {(data?.totalItems !== 0 || result.isError) && (
+          {(options.filter || data?.totalItems !== 0 || result.isError) && (
             <button
               type="button"
               className="primary"
@@ -95,6 +109,14 @@ export function Records({
           )}
         </div>
       </div>
+      <RecordBrowseControls
+        fields={recordFields}
+        options={options}
+        onApply={(next) => {
+          setBrowse(next);
+          setPage(1);
+        }}
+      />
       {result.isPending && (
         <p role="status" className="notice">
           Loading records…
@@ -171,6 +193,11 @@ export function Records({
         !result.isError &&
         (data.totalItems ? (
           <p className="notice">No records on this page.</p>
+        ) : options.filter ? (
+          <section className="workspace-empty">
+            <h2>No matching records</h2>
+            <p>Change or clear the filter to see more records.</p>
+          </section>
         ) : (
           <section className="workspace-empty">
             <h2>No records yet</h2>
@@ -241,16 +268,7 @@ export function Records({
           onSaved={(saved) => {
             setCreating(false);
             setRecord(saved);
-            client.setQueriesData<RecordPage>(
-              { queryKey: recordPages },
-              (previous) =>
-                previous && {
-                  ...previous,
-                  items: previous.items.map((item) =>
-                    item.id === saved.id ? saved : item,
-                  ),
-                },
-            );
+            // An edit can move a row to a different page or out of a filter.
             void client.invalidateQueries({ queryKey: recordPages });
           }}
           onDeleted={() => {

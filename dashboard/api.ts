@@ -6,6 +6,7 @@ export {
   type CollectionIndex,
   type CollectionRules,
   createStackwickClient,
+  type ListRecordsOptions,
   type RecordInput,
   type RecordPage,
   type RecordValue,

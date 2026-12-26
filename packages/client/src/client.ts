@@ -313,6 +313,18 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
       if (options.page !== undefined) params.set("page", String(options.page));
       if (options.perPage !== undefined)
         params.set("perPage", String(options.perPage));
+      if (options.filter) {
+        const { field, value } = options.filter;
+        if (typeof value === "number" && !Number.isFinite(value))
+          throw new TypeError("The filter value must be a finite number.");
+        params.set("filterField", field);
+        params.set("filterValue", JSON.stringify(value));
+      }
+      if (options.sort) {
+        params.set("sort", options.sort.field);
+        if (options.sort.direction)
+          params.set("direction", options.sort.direction);
+      }
       const query = params.toString();
       return authorizedRequest({
         method: "GET",

@@ -13,6 +13,7 @@ import {
 import { readRecordCollectionWithRule } from "../collections/catalog";
 import type { CollectionSchemaDatabase } from "../schema/apply-collection";
 import type { InputIssue } from "../validation";
+import type { RecordListOptions } from "./list-options";
 import type { RecordPage } from "./pagination";
 import type { RecordColumns } from "./projection";
 import {
@@ -42,6 +43,7 @@ export type RecordApiError =
   | "invalid_record"
   | "invalid_credentials"
   | "invalid_pagination"
+  | "invalid_list_query"
   | "invalid_rule_query"
   | "create_conflict"
   | "update_conflict"
@@ -137,6 +139,7 @@ export async function listCollectionRecords(
   request: CollectionRequestContext,
   collectionName: string,
   page: RecordPage,
+  options: RecordListOptions,
 ): Promise<RecordApiResult<RecordList>> {
   const target = await readRecordCollectionWithRule(
     request.db,
@@ -154,9 +157,16 @@ export async function listCollectionRecords(
   if (rule === "invalid_rule_query") return failure(rule);
   if (!rule) return failure("unauthorized");
 
-  const result = await readCollectionRecords(request.db, target, page, rule);
+  const result = await readCollectionRecords(
+    request.db,
+    target,
+    page,
+    rule,
+    options,
+  );
   if (result === "schema_conflict") return failure("schema_conflict");
   if (result === "unauthorized") return failure("unauthorized");
+  if ("issues" in result) return failure("invalid_list_query", result.issues);
   return { status: "ok", value: result };
 }
 

@@ -17,6 +17,7 @@ const errors = {
     400,
     "Use a positive integer page and a perPage value from 1 to 100.",
   ],
+  invalid_list_query: [400, "Check the record filter or sort options."],
   unauthorized: [
     401,
     "A valid session with permission for this operation is required.",
