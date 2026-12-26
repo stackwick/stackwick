@@ -88,6 +88,7 @@ export function resolveRecordPolicy(
     return null;
   const rule = decodeStoredRule(target.rule);
   const bindings: (string | number | null)[] = [];
+  let now: string | undefined;
   for (const binding of rule.bindings) {
     if (binding.kind === "literal") {
       const { value } = binding;
@@ -97,6 +98,10 @@ export function resolveRecordPolicy(
         (typeof value === "number" && Number.isFinite(value))
       )
         bindings.push(value);
+      continue;
+    } else if (binding.kind === "now") {
+      now ??= new Date().toISOString();
+      bindings.push(now);
       continue;
     } else if (binding.kind === "auth") {
       switch (binding.field) {

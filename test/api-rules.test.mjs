@@ -169,6 +169,173 @@ test("compiles current and candidate rows independently for an update", (t) => {
   assert.equal(query.get("alice", "bob"), undefined);
 });
 
+test("changed compares stored and candidate values with null-safe, case-sensitive semantics", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE notes (project_id TEXT COLLATE NOCASE)");
+  const update = { ...context, operation: "update" };
+  const rule = compileApiRule("@new.project_id:changed", update);
+  assert.deepEqual(rule.dependencies, [
+    { collection: "notes", field: "project_id", visible: false },
+  ]);
+  const query = db.prepare(`SELECT ${rule.sql} AS changed
+    FROM notes AS rule_record, (SELECT ? AS project_id) AS rule_new`);
+  for (const [old, next, changed] of [
+    [null, null, 0],
+    [null, "a", 1],
+    ["a", null, 1],
+    ["a", "a", 0],
+    ["a", "A", 1],
+  ]) {
+    db.exec("DELETE FROM notes");
+    db.prepare("INSERT INTO notes VALUES (?)").run(old);
+    assert.equal(query.get(next).changed, changed);
+  }
+  for (const operation of ["list", "view", "create", "delete"]) {
+    assert.throws(
+      () =>
+        compileApiRule("@new.project_id:changed", { ...context, operation }),
+      { phase: "compile", message: /only available for update/ },
+    );
+  }
+  assert.throws(
+    () =>
+      compileApiRule("@new.password:changed", {
+        ...update,
+        catalog: [
+          collection("notes", [field("password", "text", true)], "auth"),
+        ],
+      }),
+    /private field/,
+  );
+  assert.throws(() => compileApiRule("@record.project_id:changed", update), {
+    phase: "parse",
+  });
+});
+
+test("in binds typed literals, respects precedence and nulls, and rejects invalid lists", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE notes (project_id TEXT COLLATE NOCASE)");
+  db.exec("INSERT INTO notes VALUES ('a'), ('A'), ('b'), (NULL)");
+  const rule = compileApiRule(
+    `!@record.project_id in ["a", "x\\" OR 1=1 --"] && 1.5 in [1, 1.5] && true in [true]`,
+    context,
+  );
+  assert.doesNotMatch(rule.sql, /OR 1=1/);
+  const rows = db
+    .prepare(`SELECT project_id FROM notes AS rule_record WHERE ${rule.sql}`)
+    .all(...rule.bindings.map(({ value }) => value));
+  assert.deepEqual(
+    rows.map(({ project_id }) => project_id),
+    ["A", "b"],
+  );
+  for (const source of [
+    "1 in []",
+    "1 in [1,]",
+    "1 in [@record.id]",
+    "1 in [1 + 2]",
+    '1 in ["1"]',
+    "true in [1]",
+    "1 in [null]",
+    "null in [1]",
+  ]) {
+    assert.throws(() => compileApiRule(source, context), {
+      name: "ApiRuleError",
+    });
+  }
+  const list = Array(apiRuleLimits.bindings).fill('"a"').join(", ");
+  assert.equal(
+    compileApiRule(`@record.project_id in [${list}]`, context).bindings.length,
+    apiRuleLimits.bindings,
+  );
+  assert.throws(
+    () => compileApiRule(`"a" in [${list}]`, context),
+    /too many bindings/,
+  );
+});
+
+test("timestamp comparisons preserve milliseconds, signed years, nulls, and old equality rules", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const dates = {
+    ...context,
+    catalog: [
+      collection("notes", [
+        field("published_at", "timestamp"),
+        field("label", "text"),
+      ]),
+    ],
+  };
+  const cutoff = "2026-12-25T10:15:00.010Z";
+  db.exec("CREATE TABLE notes (published_at TEXT, label TEXT)");
+  const rows = [
+    "-000002-12-25T10:15:00.010Z",
+    "-000001-01-01T00:00:00.000Z",
+    "0000-01-01T00:00:00.000Z",
+    "2026-12-25T10:15:00.009Z",
+    cutoff,
+    "2026-12-25T10:15:00.011Z",
+    "+010000-01-01T00:00:00.000Z",
+    null,
+  ];
+  for (const time of rows)
+    db.prepare("INSERT INTO notes VALUES (?, ?)").run(time, time);
+  const match = (source) => {
+    const rule = compileApiRule(source, dates);
+    return db
+      .prepare(
+        `SELECT published_at FROM notes AS rule_record WHERE ${rule.sql} ORDER BY rowid`,
+      )
+      .all(
+        ...rule.bindings.map((binding) =>
+          binding.kind === "now" ? cutoff : binding.value,
+        ),
+      )
+      .map(({ published_at }) => published_at);
+  };
+  assert.deepEqual(match("@record.published_at <= @now"), rows.slice(0, 5));
+  assert.deepEqual(
+    match(`"${cutoff}" < @record.published_at`),
+    rows.slice(5, 7),
+  );
+  assert.deepEqual(
+    match('@record.published_at < "-000001-01-01T00:00:00.000Z"'),
+    rows.slice(0, 1),
+  );
+  assert.deepEqual(
+    match("@record.published_at = @record.label"),
+    rows.slice(0, 7),
+  );
+  assert.deepEqual(
+    match('@record.published_at != "legacy text"'),
+    rows.slice(0, 7),
+  );
+  assert.deepEqual(match(`@record.published_at in ["${cutoff}"]`), [cutoff]);
+  assert.deepEqual(
+    compileApiRule("@request.body.published_at >= @now", {
+      ...dates,
+      operation: "create",
+    }).bindings,
+    [
+      {
+        kind: "request",
+        reference: { part: "body", field: "published_at", isset: false },
+      },
+      { kind: "now" },
+    ],
+  );
+  for (const source of [
+    "@record.label <= @now",
+    '@record.published_at <= "2026-12-25"',
+    '@record.published_at <= "2026-02-30T00:00:00.000Z"',
+    "@record.published_at < 1",
+    '@now < @request.query["date"]',
+  ]) {
+    assert.throws(() => compileApiRule(source, dates), { phase: "compile" });
+  }
+});
+
 test("rejects invalid syntax, types, scopes and lookups with source offsets", () => {
   const admins = collection("__admins", [], "auth", true);
   const lookup = collection(

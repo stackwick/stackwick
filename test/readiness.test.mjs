@@ -435,11 +435,12 @@ test("saved rules scope record operations and pagination totals to the owner", a
   const fields = [
     { name: "owner_id", type: "text", required: true },
     { name: "title", type: "text" },
+    { name: "status", type: "text", default: "published" },
+    { name: "published_at", type: "timestamp" },
   ];
   const notesFields = [
     ...builtInCatalogFields,
-    { name: "owner_id", type: "text", required: true, hidden: false },
-    { name: "title", type: "text", required: false, hidden: false },
+    ...fields.map((field) => ({ required: false, hidden: false, ...field })),
   ];
   const usersFields = [
     ...authCatalogFields,
@@ -479,6 +480,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
     const id = (await account.json()).id;
     const note = await request("POST", "/notes/records", token, {
       owner_id: id,
+      published_at: "2000-01-01T00:00:00.000Z",
     });
     assert.equal(note.status, 201);
     return {
@@ -490,7 +492,10 @@ test("saved rules scope record operations and pagination totals to the owner", a
   const alice = await setupUser("alice");
   const bob = await setupUser("bob");
   const rule = '@auth.collection = "users" && @record.owner_id = @auth.id';
-  const listRule = `${rule} && @request.method = "GET" && @request.params.collection = "notes" && (@request.query["note"] is null || @request.query["note"] = @record.id)`;
+  const listRule = `${rule} && @request.method = "GET" && @request.params.collection = "notes"
+    && (@request.query["note"] is null || @request.query["note"] = @record.id)
+    && @record.status in ["published", "archived"]
+    && @record.published_at <= @now && @now = @now`;
   const save = (id, parentRevision, rules) =>
     request("PATCH", "/notes", token, {
       id,
@@ -549,6 +554,31 @@ test("saved rules scope record operations and pagination totals to the owner", a
     (await (await request("GET", "/notes/records", token)).json()).totalItems,
     2,
   );
+  const hidden = [];
+  for (const changes of [
+    { status: "draft", published_at: "2000-01-01T00:00:00.000Z" },
+    { published_at: "2999-01-01T00:00:00.000Z" },
+    { published_at: null },
+  ]) {
+    const inserted = await request("POST", "/notes/records", token, {
+      owner_id: alice.id,
+      ...changes,
+    });
+    assert.equal(inserted.status, 201);
+    hidden.push((await inserted.json()).id);
+  }
+  const visible = await request("GET", "/notes/records?perPage=1", alice.token);
+  assert.equal(visible.status, 200);
+  const { totalItems, totalPages, items } = await visible.json();
+  assert.deepEqual(
+    [totalItems, totalPages, items.map(({ id }) => id)],
+    [1, 1, [alice.note]],
+  );
+  for (const id of hidden)
+    assert.equal(
+      (await request("DELETE", `/notes/records/${id}`, token)).status,
+      200,
+    );
   const filtered = await request(
     "GET",
     `/notes/records?note=${bob.note}`,
@@ -624,7 +654,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal(
     (
       await save("allow-owner-writes", "clear-create", {
-        update: `${rule} && @request.params.id = @record.id && !@request.body.owner_id:isset && @request.body.title != "blocked"`,
+        update: `${rule} && @request.params.id = @record.id && !@request.body.owner_id:isset && !@new.published_at:changed && @request.body.title != "blocked"`,
         delete: rule,
       })
     ).status,
@@ -633,11 +663,22 @@ test("saved rules scope record operations and pagination totals to the owner", a
   const edited = await update(alice.note, { title: "edited" });
   assert.equal(edited.status, 200);
   assert.equal((await edited.json()).title, "edited");
+  assert.equal(
+    (
+      await update(alice.note, {
+        title: "edited",
+        published_at: "2000-01-01T00:00:00.000Z",
+      })
+    ).status,
+    200,
+  );
   for (const changes of [
     { owner_id: bob.id },
     { owner_id: alice.id, title: "same owner explicitly submitted" },
     { title: null },
     { title: "blocked" },
+    { title: "edited", published_at: null },
+    { title: "edited", published_at: "2000-01-01T00:00:00.001Z" },
   ]) {
     assert.equal((await update(alice.note, changes)).status, 404);
   }
@@ -646,7 +687,9 @@ test("saved rules scope record operations and pagination totals to the owner", a
     `/notes/records/${alice.note}`,
     alice.token,
   );
-  assert.equal((await unchanged.json()).title, "edited");
+  const saved = await unchanged.json();
+  assert.equal(saved.title, "edited");
+  assert.equal(saved.published_at, "2000-01-01T00:00:00.000Z");
   assert.equal((await update(bob.note, { title: "intruder" })).status, 404);
   assert.equal((await remove(bob.note)).status, 404);
   assert.equal((await remove(alice.note)).status, 200);

@@ -4,6 +4,7 @@ import {
   isCatalogTableName,
   isPrivateAuthField,
 } from "../schema/collection-definition.ts";
+import { isFieldScalar } from "../schema/field-values.ts";
 import { ApiRuleError, apiRuleLimits } from "./api-rule-lexer.ts";
 import {
   parseApiRule,
@@ -21,6 +22,7 @@ type AuthField = "id" | "collection" | "is_admin";
 type Binding =
   | { kind: "literal"; value: string | number | null }
   | { kind: "auth"; field: AuthField }
+  | { kind: "now" }
   | { kind: "request"; reference: RequestReference };
 type Dependency =
   | { collection: string }
@@ -45,7 +47,26 @@ const authTypes = {
   is_admin: "boolean",
 } as const;
 const numeric = (type: Scalar) => type === "integer" || type === "real";
+const textual = (type: Scalar) => type === "text" || type === "timestamp";
 const identifier = /^[a-z][a-z0-9_]*$/;
+
+function equalityCompatible(a: Scalar, b: Scalar): boolean {
+  return a === b || (numeric(a) && numeric(b)) || (textual(a) && textual(b));
+}
+
+function timestampOperand(type: Scalar, node: RuleExpression): boolean {
+  return (
+    type === "timestamp" ||
+    (node.kind === "literal" && isFieldScalar("timestamp", node.value))
+  );
+}
+
+function timestampOrderKey(sql: string): string {
+  // Canonical timestamps can have signed six-digit years, which do not sort
+  // as text. Sort by an offset, zero-padded year followed by month through ms.
+  return `(SELECT printf('%07d', 1000000 + CAST(stamp AS INTEGER)) || substr(stamp, -20)
+    FROM (SELECT ${sql} AS stamp)) COLLATE BINARY`;
+}
 
 function reject(offset: number, message: string): never {
   throw new ApiRuleError("compile", offset, message);
@@ -81,9 +102,7 @@ export function compileApiRule(
   ): Scalar {
     const definition = entry.fields.find(({ name }) => name === field);
     const type =
-      field === "id" ||
-      definition?.type === "relation" ||
-      definition?.type === "timestamp"
+      field === "id" || definition?.type === "relation"
         ? "text"
         : definition?.type;
     if (
@@ -222,6 +241,43 @@ export function compileApiRule(
             node.offset,
           ),
         };
+      case "now":
+        return { type: "timestamp", sql: bind({ kind: "now" }, node.offset) };
+      case "changed": {
+        const { field, offset } = node;
+        if (operation !== "update")
+          reject(offset, "'@new.field:changed' is only available for update");
+        const { type, sql } = fieldReference(
+          target,
+          field,
+          "rule_record",
+          false,
+          offset,
+        );
+        const collation = textual(type) ? " COLLATE BINARY" : "";
+        return {
+          type: "boolean",
+          sql: `(${sql}${collation} IS NOT "rule_new"."${field}")`,
+        };
+      }
+      case "in": {
+        const operand = emit(node.operand, lookup);
+        if (operand.type === "null")
+          reject(node.operand.offset, "Use 'is null' or 'is not null'");
+        const choices = node.values.map((value) => {
+          if (value.value === null)
+            reject(value.offset, "Use 'is null' or 'is not null'");
+          const choice = emit(value, lookup);
+          if (!equalityCompatible(operand.type, choice.type))
+            reject(value.offset, "Incompatible list literal type");
+          return choice.sql;
+        });
+        const collation = textual(operand.type) ? " COLLATE BINARY" : "";
+        return {
+          type: "boolean",
+          sql: `(${operand.sql}${collation} IN (${choices.join(", ")}))`,
+        };
+      }
       case "not":
         return {
           type: "boolean",
@@ -242,11 +298,28 @@ export function compileApiRule(
         const b = emit(right, lookup);
         if (a.type === "null" || b.type === "null")
           reject(offset, "Use 'is null' or 'is not null'");
-        const bothNumeric = numeric(a.type) && numeric(b.type);
         const equality = operator === "=" || operator === "!=";
-        if (!bothNumeric && (!equality || a.type !== b.type))
+        if (!equality && (a.type === "timestamp" || b.type === "timestamp")) {
+          if (
+            !timestampOperand(a.type, left) ||
+            !timestampOperand(b.type, right)
+          )
+            reject(
+              offset,
+              "Timestamp ordering requires timestamps or canonical UTC timestamp literals",
+            );
+          return {
+            type: "boolean",
+            sql: `(${timestampOrderKey(a.sql)} ${operator} ${timestampOrderKey(b.sql)})`,
+          };
+        }
+        if (
+          equality
+            ? !equalityCompatible(a.type, b.type)
+            : !(numeric(a.type) && numeric(b.type))
+        )
           reject(offset, "Incompatible comparison types");
-        const collation = a.type === "text" ? " COLLATE BINARY" : "";
+        const collation = textual(a.type) ? " COLLATE BINARY" : "";
         return {
           type: "boolean",
           sql: `(${a.sql}${collation} ${operator} ${b.sql})`,

@@ -9,16 +9,19 @@ This specification covers the rules language for collection records. Each collec
 | Literals | `true`, `false`, `null`, JSON strings, JSON numbers |
 | Boolean operators | `!`, `&&`, `\|\|` |
 | Comparisons | `=`, `!=`, `<`, `<=`, `>`, `>=` |
+| List membership | `expression in [literal, ...]` |
 | Null tests | `is null`, `is not null` |
 | Grouping | `(expression)` |
 | Collection lookup | `exists(collection, predicate)` |
 | Collection emptiness | `empty(collection)` |
 
-Keywords are lowercase. Collection and field names follow the catalog's identifier rules. From tightest to loosest, precedence is grouping and primary expressions, comparisons and null tests, `!`, `&&`, then `||`. Comparisons do not chain.
+Keywords are lowercase. Collection and field names follow the catalog's identifier rules. From tightest to loosest, precedence is grouping and primary expressions, comparisons (including `in`) and null tests, `!`, `&&`, then `||`. Comparisons do not chain.
 
-A rule must have boolean type. Boolean operators take boolean operands, with no truthiness. Equality compares matching scalar types; integers and reals can also be compared with each other. Ordering is numeric-only. Text equality is case-sensitive. There are no implicit string-to-number conversions.
+A rule must have boolean type. Boolean operators take boolean operands, with no truthiness. Equality compares matching scalar types; integers and reals can also be compared with each other. Text equality is case-sensitive. There are no implicit string-to-number conversions.
 
-Timestamp fields are text in rule expressions, so they support text equality and null tests.
+`in` accepts a nonempty list of non-null literals compatible with the operand's equality type. Each item uses one binding from the rule's existing limit. For example, `@new.status in ["draft", "review"]` tests the candidate status. Use `!(@new.status in ["draft", "review"])` to negate it. A null operand yields unknown in either form.
+
+Ordering operators accept numbers, or timestamps compared with another timestamp or a canonical UTC timestamp string literal (with milliseconds). For example, `@record.published_at <= @now` grants access once a non-null publication time is reached. Timestamp equality still works with text operands, including existing rules; ordinary text fields and query values do not gain chronological ordering.
 
 Comparisons involving a null value produce unknown. Boolean operators use SQL's three-valued logic: `!unknown` is unknown, `false && unknown` is false, and `true || unknown` is true. Only a final true grants access. Use `is null` or `is not null` to test for null; reject a literal `null` in an ordinary comparison.
 
@@ -30,6 +33,10 @@ Comparisons involving a null value produce unknown. Boolean operators use SQL's 
 | `@auth.is_admin` | Whether the caller has a live system admin session; false for anonymous callers | All |
 | `@record.field` | Stored row before any mutation | List, view, update, delete |
 | `@new.field` | Validated candidate row, including retained values on a partial update | Create, update |
+| `@new.field:changed` | Whether the candidate field differs from the stored value | Update |
+| `@now` | Server UTC timestamp, captured once during rule evaluation and reused throughout the request | All |
+
+Use `!@new.content:changed` to allow a PATCH that leaves `content` unchanged, including resubmitting the same value. Omission leaves a writable field unchanged; clearing a non-null value or assigning a value to a null field counts as a change. Two null values count as unchanged. A generated field can change even when omitted. To reject any submission of a writable field, including the same value, use `!@request.body.content:isset`.
 
 ### Request context
 

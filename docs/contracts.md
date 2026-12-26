@@ -186,7 +186,7 @@ Application field attributes:
 
 Checks apply to non-null values on create and update. Defaults and checks are enforced by the Worker when converting a record request to stored values. The default `created_at` and `updated_at` fields use `onCreate` and `onCreateAndUpdate`, respectively.
 
-Timestamp record values, fixed defaults, and auth session expiry/revocation values use canonical UTC ISO strings with milliseconds, such as `2026-12-25T10:15:00.000Z`. D1 stores them as `TEXT`, and API rules can compare them as text.
+Timestamp record values, fixed defaults, and auth session expiry/revocation values use canonical UTC ISO strings with milliseconds, such as `2026-12-25T10:15:00.000Z`. D1 stores them as `TEXT`. [API rules](api-rules.md#syntax) support text equality and chronological ordering for timestamp fields.
 
 A `relation` requires `target` and uses the target's `id` column. Only relations can declare `onDelete`; an explicit `restrict` is stored the same way as an omitted policy. A relation cannot declare `default`, `checks`, or `generated`. A target that is absent from the catalog and is not the collection being created yields `400` `invalid_collection` with `invalid_relation_target`. Relations can be indexed using the normal index definitions.
 

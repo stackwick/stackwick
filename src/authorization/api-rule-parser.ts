@@ -6,10 +6,19 @@ export type RequestReference =
   | { part: "params" | "query"; field: string }
   | { part: "body"; field: string; isset: boolean };
 
+type RuleLiteral = {
+  kind: "literal";
+  value: string | number | boolean | null;
+  offset: number;
+};
+
 type RuleNode =
-  | { kind: "literal"; value: string | number | boolean | null }
+  | RuleLiteral
   | { kind: "reference"; scope: string; field: string }
   | { kind: "request"; reference: RequestReference }
+  | { kind: "now" }
+  | { kind: "changed"; field: string }
+  | { kind: "in"; operand: RuleExpression; values: RuleLiteral[] }
   | { kind: "not"; operand: RuleExpression }
   | { kind: "null_test"; operand: RuleExpression; negated: boolean }
   | {
@@ -48,6 +57,30 @@ export function parseApiRule(source: string): RuleExpression {
     }
     index++;
     return token.value;
+  }
+
+  function literal(): RuleLiteral | undefined {
+    const token = peek();
+    const next = tokens[index + 1];
+    const { offset } = token;
+    if (token.kind === "string" || token.kind === "number") {
+      index++;
+      return { kind: "literal", value: token.value, offset };
+    }
+    if (
+      token.kind === "word" &&
+      (token.value === "true" ||
+        token.value === "false" ||
+        token.value === "null") &&
+      !(next?.kind === "symbol" && next.value === ".")
+    ) {
+      index++;
+      return {
+        kind: "literal",
+        value: token.value === "null" ? null : token.value === "true",
+        offset,
+      };
+    }
   }
 
   function requestReference(): RequestReference {
@@ -95,28 +128,25 @@ export function parseApiRule(source: string): RuleExpression {
       expect("symbol", ")");
       return expression;
     }
-    if (token.kind === "string" || token.kind === "number") {
-      index++;
-      return { kind: "literal", value: token.value, offset };
-    }
+    const value = literal();
+    if (value) return value;
     if (accept("symbol", "@")) {
       const scope = `@${word()}`;
+      if (scope === "@now") return { kind: "now", offset };
       expect("symbol", ".");
       if (scope === "@request")
         return { kind: "request", reference: requestReference(), offset };
-      return { kind: "reference", scope, field: word(), offset };
+      const field = word();
+      if (scope === "@new" && accept("symbol", ":")) {
+        expect("word", "changed");
+        return { kind: "changed", field, offset };
+      }
+      return { kind: "reference", scope, field, offset };
     }
     const name = word();
     // Keywords can still be catalog names when followed by a dot.
     if (accept("symbol", ".")) {
       return { kind: "reference", scope: name, field: word(), offset };
-    }
-    if (name === "true" || name === "false" || name === "null") {
-      return {
-        kind: "literal",
-        value: name === "null" ? null : name === "true",
-        offset,
-      };
     }
     if (name === "exists" || name === "empty") {
       expect("symbol", "(");
@@ -177,6 +207,22 @@ export function parseApiRule(source: string): RuleExpression {
         negated,
         offset: token.offset,
       };
+    }
+    if (accept("word", "in")) {
+      expect("symbol", "[");
+      const values: RuleLiteral[] = [];
+      do {
+        const value = literal();
+        if (!value)
+          throw new ApiRuleError(
+            "parse",
+            peek().offset,
+            "Expected a list literal",
+          );
+        values.push(value);
+      } while (accept("symbol", ","));
+      expect("symbol", "]");
+      return { kind: "in", operand: left, values, offset: token.offset };
     }
     return left;
   }
