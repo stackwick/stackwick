@@ -3,8 +3,10 @@
  * Supply STACKWICK_URL and, for admin checks, STACKWICK_ADMIN_EMAIL and
  * STACKWICK_ADMIN_PASSWORD through the environment. Never put them here.
  */
+import { parseArgs } from "node:util";
 import { exportRecordCsv } from "./dashboard/record-csv.ts";
 import {
+  type Credentials,
   createStackwickClient,
   type FetchLike,
   StackwickApiError,
@@ -30,9 +32,10 @@ function describe(error: unknown): string {
 }
 
 async function step(name: string, run: () => Promise<void>) {
+  const started = performance.now();
   try {
     await run();
-    console.log(`PASS ${name}`);
+    console.log(`PASS ${name} (${Math.round(performance.now() - started)} ms)`);
   } catch (error) {
     throw new SmokeFailure(`${name}: ${describe(error)}`);
   }
@@ -84,19 +87,68 @@ function targetOrigin(value: string | undefined) {
   return url.origin;
 }
 
-function scopedFetch(origin: string): FetchLike {
-  return (url, init) => {
+function scopedFetch(
+  origin: string,
+  samples: Map<string, number[]>,
+): FetchLike {
+  return async (url, init) => {
+    const target = new URL(url);
     check(
-      new URL(url).origin === origin,
+      target.origin === origin,
       "Request attempted to leave the configured origin.",
     );
+    const route = target.pathname
+      .replace(
+        /^(\/api\/collections\/)(?!__(?:admins|sessions)(?:\/|$))[^/]+/,
+        "$1:collection",
+      )
+      .replace(/(\/records\/)[^/]+$/, "$1:id");
+    const operation = `${init.method ?? "GET"} ${route}${target.searchParams.get("format") === "snapshot" ? " (snapshot)" : ""}`;
     const timeout = AbortSignal.timeout(20_000);
-    return fetch(url, {
-      ...init,
-      redirect: "error",
-      signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
-    });
+    const started = performance.now();
+    let outcome = "no response";
+    try {
+      const response = await fetch(url, {
+        ...init,
+        redirect: init.redirect ?? "error",
+        signal: init.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
+      });
+      outcome = String(response.status);
+      return response;
+    } finally {
+      const key = `${operation} → ${outcome}`;
+      const bucket = samples.get(key) ?? [];
+      bucket.push(performance.now() - started);
+      samples.set(key, bucket);
+    }
   };
+}
+
+function printLatencies(samples: Map<string, number[]>) {
+  if (!samples.size) return;
+  console.log(
+    "\nHTTP latency in ms, from fetch to response headers (includes network; excludes body parsing and Worker CPU accounting)",
+  );
+  console.table(
+    [...samples]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([request, times]) => {
+        const sorted = times.toSorted((a, b) => a - b);
+        const percentile = (fraction: number) =>
+          sorted[Math.ceil(fraction * sorted.length) - 1].toFixed(1);
+        return {
+          request,
+          count: sorted.length,
+          min: sorted[0].toFixed(1),
+          p50: percentile(0.5),
+          p95: percentile(0.95),
+          max: percentile(1),
+          mean: (
+            sorted.reduce((sum, elapsed) => sum + elapsed, 0) / sorted.length
+          ).toFixed(1),
+        };
+      }),
+  );
 }
 
 async function checkPublicRoutes(
@@ -147,6 +199,30 @@ async function checkPublicRoutes(
       );
     }
   });
+  await step("Dashboard redirect and unknown-route envelope", async () => {
+    const redirect = await request(new URL("/_", origin).href, {
+      redirect: "manual",
+    });
+    check(
+      redirect.status === 308 && redirect.headers.get("location") === "/_/",
+      "Dashboard redirect is incorrect.",
+    );
+    await redirect.body?.cancel();
+    const missing = await request(
+      new URL("/api/smoke_missing_route", origin).href,
+      {},
+    );
+    const payload = (await missing.json()) as {
+      data?: unknown;
+      error?: { code?: string };
+    };
+    check(
+      missing.status === 404 &&
+        payload.data === null &&
+        payload.error?.code === "not_found",
+      "The missing route did not return the expected API envelope.",
+    );
+  });
   await step(
     "Anonymous admin routes are locked and invalid pagination is rejected",
     async () => {
@@ -186,12 +262,127 @@ async function revokeSession(
   );
 }
 
+function listAccountSessions(admin: StackwickClient, id: string) {
+  return admin.listRecords("__sessions", {
+    filter: { field: "record_id", value: id },
+    perPage: 100,
+  });
+}
+
+async function cleanAccountSessions(
+  admin: StackwickClient,
+  collection: string,
+  id: string,
+) {
+  const { items } = await listAccountSessions(admin, id);
+  for (const session of items) {
+    if (session.collection_name === collection)
+      await admin.deleteRecord("__sessions", session.id);
+  }
+}
+
+async function exerciseSessions(
+  admin: StackwickClient,
+  primary: StackwickClient,
+  connection: { baseUrl: string; fetch: FetchLike },
+  account: { collection: string; id: string; login: Credentials },
+) {
+  const before = await listAccountSessions(admin, account.id);
+  const known = new Set(before.items.map(({ id }) => id));
+  let storedToken: string | null = null;
+  const tokenStorage = {
+    getToken: () => storedToken,
+    setToken: (token: string | null) => {
+      storedToken = token;
+    },
+  };
+  const login = createStackwickClient({ ...connection, tokenStorage });
+  const issued = await login.authWithPassword(
+    account.collection,
+    account.login,
+  );
+  const restarted = createStackwickClient({ ...connection, tokenStorage });
+  check(
+    (await restarted.me(account.collection)).id === account.id,
+    "An SDK client could not restore the stored session.",
+  );
+  await expectApiError(
+    () => primary.listRecords("__sessions"),
+    401,
+    "unauthorized",
+  );
+
+  const sessions = await listAccountSessions(admin, account.id);
+  const session = sessions.items.find(({ id }) => !known.has(id));
+  check(
+    session &&
+      session.collection_name === account.collection &&
+      !Object.hasOwn(session, "token_verifier"),
+    "The new session was missing or exposed its verifier.",
+  );
+  const manual = await admin.createRecord("__sessions", {
+    collection_name: account.collection,
+    record_id: account.id,
+    expires_at: issued.expiresAt,
+  });
+  check(
+    manual.record_id === account.id &&
+      !Object.hasOwn(manual, "token") &&
+      !Object.hasOwn(manual, "token_verifier"),
+    "A managed session exposed credentials or referenced the wrong account.",
+  );
+  await expectApiError(
+    () =>
+      admin.updateRecord("__sessions", session.id, {
+        collection_name: account.collection,
+      }),
+    400,
+    "invalid_record",
+  );
+  await admin.updateRecord("__sessions", session.id, {
+    revoked_at: new Date().toISOString(),
+  });
+  await expectApiError(
+    () => restarted.me(account.collection),
+    401,
+    "unauthorized",
+  );
+  await admin.updateRecord("__sessions", session.id, {
+    revoked_at: null,
+    expires_at: "2000-01-01T00:00:00.000Z",
+  });
+  await expectApiError(
+    () => restarted.me(account.collection),
+    401,
+    "unauthorized",
+  );
+  await admin.updateRecord("__sessions", session.id, {
+    expires_at: issued.expiresAt,
+  });
+  check(
+    (await restarted.me(account.collection)).id === account.id,
+    "The restored session remained invalid.",
+  );
+  await admin.deleteRecord("__sessions", session.id);
+  await admin.deleteRecord("__sessions", manual.id);
+  await expectApiError(
+    () => restarted.me(account.collection),
+    401,
+    "unauthorized",
+  );
+  check(
+    (await primary.me(account.collection)).id === account.id,
+    "Revocation affected a different session.",
+  );
+}
+
 async function fixtures(
   admin: StackwickClient,
   anonymous: StackwickClient,
   createClient: (token?: string) => StackwickClient,
   request: FetchLike,
   origin: string,
+  matchingPosts: number,
 ) {
   const suffix = crypto.randomUUID().replaceAll("-", "").slice(0, 12);
   const prefix = `smoke_${suffix}`;
@@ -217,7 +408,10 @@ async function fixtures(
   let bobId = "";
   let alicePost = "";
   let bobPost = "";
-  const matchingPosts = 30;
+  let extraAdminId = "";
+  const extraAdmin = createClient();
+  const defaultPriority = "normal";
+  const pageSize = 25;
 
   try {
     await step(
@@ -244,6 +438,21 @@ async function fixtures(
             { name: "title", type: "text", required: true },
             { name: "content", type: "text" },
             { name: "rank", type: "integer", required: true },
+            {
+              name: "priority",
+              type: "text",
+              required: true,
+              default: defaultPriority,
+              checks: { oneOf: [defaultPriority, "urgent"] },
+            },
+            { name: "done", type: "boolean", required: true, default: false },
+            {
+              name: "effort",
+              type: "real",
+              required: true,
+              default: 0.5,
+              checks: { min: 0, max: 8 },
+            },
             { name: "category", type: "text", required: true },
             { name: "internal_note", type: "text", hidden: true },
             { name: "author", type: "relation", target: users, required: true },
@@ -265,7 +474,10 @@ async function fixtures(
               id: `${prefix}_${name}`,
               parentRevision: revision,
               fields: [...collection.fields, { name, type: "text" }],
-              indexes: collection.indexes,
+              indexes: [
+                ...collection.indexes,
+                { name: `${prefix}_${name}_index`, fields: [name] },
+              ],
             }),
           ),
         );
@@ -294,6 +506,9 @@ async function fixtures(
             ) &&
             !current.collection.fields.some(
               ({ name }) => name === additions[1 - winner],
+            ) &&
+            !current.collection.indexes.some(
+              ({ name }) => name === `${prefix}_${additions[1 - winner]}_index`,
             ),
           "The catalog does not reflect exactly the winning schema save.",
         );
@@ -323,7 +538,7 @@ async function fixtures(
             rules: {
               list,
               view: owner,
-              create: `${allowedWriter} && @new.author = @auth.id && starts_with(@new.title, "Smoke ") && length(@new.title) <= 120`,
+              create: `${allowedWriter} && @request.body.title:isset && @new.author = @auth.id && starts_with(@new.title, "Smoke ") && length(@new.title) <= 120`,
               update: `${owner} && !@new.author:changed && !@request.body.content:isset`,
               delete: owner,
             },
@@ -335,7 +550,7 @@ async function fixtures(
         );
         await save(
           "post_rules",
-          `${owner} && @request.method = "GET" && @record.created_at <= @now && @record.category in ["export", "other"] && (@request.query["marker"] is null || @request.query["marker"] = "ok")`,
+          `${owner} && exists(${users}, ${users}.id = @auth.id && ${users}.${role} = "writer") && @request.method = "GET" && @record.created_at <= @now && @record.category in ["export", "other"] && (@request.query["marker"] is null || @request.query["marker"] = "ok")`,
         );
       },
     );
@@ -405,6 +620,57 @@ async function fixtures(
     );
 
     await step(
+      "An existing admin can provision another admin and rotate its credentials",
+      async () => {
+        const login = {
+          email: `admin.${suffix}@example.test`,
+          password: crypto.randomUUID(),
+        };
+        const created = await admin.createRecord("__admins", {
+          ...login,
+          name: "Temporary smoke admin",
+        });
+        extraAdminId = created.id;
+        await extraAdmin.authWithPassword("__admins", login);
+        check(
+          (await extraAdmin.me("__admins")).id === extraAdminId,
+          "The added admin could not authenticate.",
+        );
+        const password = crypto.randomUUID();
+        await expectApiError(
+          () =>
+            admin.updateRecord("__admins", extraAdminId, { password: "short" }),
+          400,
+          "invalid_record",
+        );
+        await admin.updateRecord("__admins", extraAdminId, { password });
+        await expectApiError(
+          () => createClient().authWithPassword("__admins", login),
+          401,
+          "invalid_credentials",
+        );
+        await revokeSession(extraAdmin, "__admins", createClient);
+        await extraAdmin.authWithPassword("__admins", { ...login, password });
+        await revokeSession(extraAdmin, "__admins", createClient);
+      },
+    );
+
+    await step(
+      "Session storage, admin session CRUD, expiry, and revocation",
+      () =>
+        exerciseSessions(
+          admin,
+          alice,
+          { baseUrl: origin, fetch: request },
+          {
+            collection: users,
+            id: aliceId,
+            login: aliceLogin,
+          },
+        ),
+    );
+
+    await step(
       "Record creation validates input, ownership, relations, and projection",
       async () => {
         const input = {
@@ -417,6 +683,17 @@ async function fixtures(
         };
         await expectApiError(
           () => alice.createRecord(posts, { ...input, rank: "one" }),
+          400,
+          "invalid_record",
+        );
+        await expectApiError(
+          () =>
+            alice.createRecord(posts, { ...input, priority: "unsupported" }),
+          400,
+          "invalid_record",
+        );
+        await expectApiError(
+          () => alice.createRecord(posts, { ...input, effort: 9 }),
           400,
           "invalid_record",
         );
@@ -444,20 +721,37 @@ async function fixtures(
             ...input,
             rank,
             title: `Smoke note ${rank}`,
+            ...(rank % 3 === 0 && { done: true }),
+            ...(rank % 4 === 0 && { priority: "urgent" }),
+            ...(rank % 2 === 0 && { effort: 1.5 }),
           });
-          if (rank === 1) alicePost = record.id;
+          if (rank === 1) {
+            alicePost = record.id;
+            check(
+              record.priority === defaultPriority &&
+                record.done === false &&
+                record.effort === 0.5 &&
+                typeof record.created_at === "string" &&
+                record.updated_at === record.created_at,
+              "Defaults or generated timestamps were not returned.",
+            );
+          }
           check(
             !Object.hasOwn(record, "internal_note"),
             "A hidden field appeared in a record response.",
           );
         }
         bobPost = (
-          await bob.createRecord(posts, { ...input, author: bobId, rank: 31 })
+          await bob.createRecord(posts, {
+            ...input,
+            author: bobId,
+            rank: matchingPosts + 1,
+          })
         ).id;
         await alice.createRecord(posts, {
           ...input,
           category: "other",
-          rank: 32,
+          rank: matchingPosts + 2,
         });
       },
     );
@@ -468,15 +762,27 @@ async function fixtures(
         const filter = { field: "category", value: "export" };
         const sort = { field: "rank", direction: "desc" as const };
         const page = await alice.listRecords(posts, { filter, sort });
-        const next = await alice.listRecords(posts, { filter, sort, page: 2 });
+        const lastPage = Math.ceil(matchingPosts / pageSize);
+        const last = await alice.listRecords(posts, {
+          filter,
+          sort,
+          page: lastPage,
+        });
+        const beyond = await alice.listRecords(posts, {
+          filter,
+          sort,
+          page: lastPage + 1,
+        });
         check(
           page.totalItems === matchingPosts &&
-            page.totalPages === 2 &&
-            page.items.length === 25 &&
-            page.items[0].rank === 30 &&
-            next.totalItems === matchingPosts &&
-            next.items.length === 5 &&
-            next.items.at(-1)?.rank === 1,
+            page.totalPages === lastPage &&
+            page.items.length === pageSize &&
+            page.items[0].rank === matchingPosts &&
+            last.totalItems === matchingPosts &&
+            last.items.length === matchingPosts - (lastPage - 1) * pageSize &&
+            last.items.at(-1)?.rank === 1 &&
+            beyond.totalItems === matchingPosts &&
+            beyond.items.length === 0,
           "Filtering, sort order, or page totals disagreed.",
         );
         check(
@@ -573,7 +879,7 @@ async function fixtures(
     );
 
     await step(
-      "Filtered CSV includes every page in order and excludes hidden columns",
+      "Typed filters and CSV aggregates agree across every page",
       async () => {
         const csv = await exportRecordCsv(
           {
@@ -585,13 +891,19 @@ async function fixtures(
             filter: { field: "category", value: "export" },
             sort: { field: "rank", direction: "desc" },
           },
-          AbortSignal.timeout(60_000),
+          AbortSignal.timeout(120_000),
         );
         const [header, ...rows] = (await csv.text()).trimEnd().split("\r\n");
         const columns = header.split(",");
         const rank = columns.indexOf("rank");
+        const done = columns.indexOf("done");
+        const priority = columns.indexOf("priority");
+        const effort = columns.indexOf("effort");
         check(
           rank >= 0 &&
+            done >= 0 &&
+            priority >= 0 &&
+            effort >= 0 &&
             !columns.includes("internal_note") &&
             rows.length === matchingPosts &&
             rows.every(
@@ -600,6 +912,43 @@ async function fixtures(
             ),
           "The CSV columns, row count, or row order were incorrect.",
         );
+        const projected = rows.map((row) => row.split(","));
+        const totalRank = projected.reduce(
+          (sum, row) => sum + Number(row[rank]),
+          0,
+        );
+        const totalEffort = projected.reduce(
+          (sum, row) => sum + Number(row[effort]),
+          0,
+        );
+        const completed = projected.filter(
+          (row) => row[done] === "true",
+        ).length;
+        const urgent = projected.filter(
+          (row) => row[priority] === "urgent",
+        ).length;
+        const donePage = await alice.listRecords(posts, {
+          filter: { field: "done", value: true },
+        });
+        check(
+          totalRank === (matchingPosts * (matchingPosts + 1)) / 2 &&
+            totalEffort ===
+              matchingPosts * 0.5 + Math.floor(matchingPosts / 2) &&
+            completed === Math.floor(matchingPosts / 3) &&
+            donePage.totalItems === completed &&
+            urgent === Math.floor(matchingPosts / 4),
+          "Exported totals differ from the seeded values or the typed List filter.",
+        );
+        console.table([
+          {
+            rows: rows.length,
+            completed,
+            urgent,
+            totalRank,
+            totalEffort,
+            meanEffort: (totalEffort / rows.length).toFixed(2),
+          },
+        ]);
       },
     );
 
@@ -683,6 +1032,58 @@ async function fixtures(
     );
 
     await step(
+      "Field visibility and field/index removal take effect without losing records",
+      async () => {
+        const before = await admin.getCollection(posts);
+        const probe = before.collection.fields.find(
+          ({ name }) => name === "left_probe" || name === "right_probe",
+        );
+        check(probe, "The winning schema field is missing.");
+        const saved = await admin.updateCollection(posts, {
+          id: `${prefix}_field_visibility`,
+          parentRevision: before.revision,
+          fields: before.collection.fields
+            .filter(({ name }) => name !== probe.name)
+            .map((field) =>
+              field.name === "internal_note"
+                ? { ...field, hidden: false }
+                : field,
+            ),
+          indexes: before.collection.indexes.filter(
+            ({ name }) => name !== `${prefix}_${probe.name}_index`,
+          ),
+        });
+        check(
+          !saved.collection.fields.some(({ name }) => name === probe.name) &&
+            !saved.collection.indexes.some(
+              ({ name }) => name === `${prefix}_${probe.name}_index`,
+            ) &&
+            (await admin.getRecord(posts, alicePost)).internal_note ===
+              "Fixture secret column",
+          "Schema removal or field visibility did not take effect.",
+        );
+        const restored = await admin.updateCollection(posts, {
+          id: `${prefix}_restore_visibility`,
+          parentRevision: saved.revision,
+          fields: saved.collection.fields.map((field) =>
+            field.name === "internal_note" ? { ...field, hidden: true } : field,
+          ),
+          indexes: saved.collection.indexes,
+        });
+        check(
+          restored.collection.fields.some(
+            ({ name, hidden }) => name === "internal_note" && hidden,
+          ) &&
+            !Object.hasOwn(
+              await admin.getRecord(posts, alicePost),
+              "internal_note",
+            ),
+          "The hidden field was still projected after restoring visibility.",
+        );
+      },
+    );
+
+    await step(
       "An owner can delete their record and logout revokes the session",
       async () => {
         await bob.deleteRecord(posts, bobPost);
@@ -702,6 +1103,26 @@ async function fixtures(
           revokeSession(client, users, createClient),
         );
       }
+    }
+    if (extraAdmin.getToken())
+      await cleanup("Revoke temporary admin session", () =>
+        revokeSession(extraAdmin, "__admins", createClient),
+      );
+    if (extraAdminId) {
+      await cleanup("Remove temporary admin and its sessions", async () => {
+        await cleanAccountSessions(admin, "__admins", extraAdminId);
+        await admin.deleteRecord("__admins", extraAdminId);
+        await expectApiError(
+          () => admin.getRecord("__admins", extraAdminId),
+          404,
+          "record_not_found",
+        );
+      });
+    }
+    for (const id of [aliceId, bobId].filter(Boolean)) {
+      await cleanup("Remove fixture session records", () =>
+        cleanAccountSessions(admin, users, id),
+      );
     }
     // Remove only rows in collections created successfully by this run. Delete
     // dependent records before their auth accounts. There is no drop API.
@@ -723,9 +1144,15 @@ async function fixtures(
 }
 
 async function main() {
-  const flags = process.argv.slice(2);
-  if (flags.includes("--help")) {
-    console.log(`Usage: bun run test.ts [--fixtures]
+  const { values } = parseArgs({
+    options: {
+      help: { type: "boolean" },
+      fixtures: { type: "boolean" },
+      rows: { type: "string" },
+    },
+  });
+  if (values.help) {
+    console.log(`Usage: bun run test.ts [--fixtures [--rows=80]]
   STACKWICK_URL                 Worker origin (required)
   STACKWICK_ADMIN_EMAIL         Optional admin sign-in
   STACKWICK_ADMIN_PASSWORD      Optional admin sign-in
@@ -736,20 +1163,29 @@ export and then revokes the test session. With --fixtures, use a disposable
 deployment: isolated collections are created, and their rows are cleaned up.
 Stackwick has no drop-collection API, so the empty schemas remain.
 
+--rows changes the number of matching records in the fixture export (30–500).
+The runner reports per-route/status latency, including p50 and p95, and checks
+data aggregates against the deterministic fixture data.
+
 Still verify manually: the actual Deploy to Cloudflare button, secret prompt
 and fresh first-admin setup; browser sign-in, record editing, rule autocomplete,
 and clicking Export CSV on the deployed dashboard. The script checks CSV
 contents through the same dashboard exporter but does not drive a browser.`);
     return;
   }
-  check(
-    flags.length === 0 || (flags.length === 1 && flags[0] === "--fixtures"),
-    "Use --help for supported options.",
-  );
   const origin = targetOrigin(process.env.STACKWICK_URL);
   const email = process.env.STACKWICK_ADMIN_EMAIL;
   const password = process.env.STACKWICK_ADMIN_PASSWORD;
-  const withFixtures = flags.includes("--fixtures");
+  const withFixtures = values.fixtures === true;
+  const rows = values.rows ?? "80";
+  check(
+    values.rows === undefined || withFixtures,
+    "--rows requires --fixtures.",
+  );
+  check(
+    /^\d+$/.test(rows) && Number(rows) >= 30 && Number(rows) <= 500,
+    "--rows must be an integer from 30 to 500.",
+  );
   check(
     Boolean(email) === Boolean(password),
     "Set both admin environment variables, or neither.",
@@ -759,18 +1195,18 @@ contents through the same dashboard exporter but does not drive a browser.`);
     "--fixtures requires both admin environment variables.",
   );
 
-  const request = scopedFetch(origin);
+  const samples = new Map<string, number[]>();
+  const request = scopedFetch(origin, samples);
   const createClient = (token?: string) =>
     createStackwickClient({ baseUrl: origin, fetch: request, token });
   const anonymous = createClient();
-  await checkPublicRoutes(origin, request, anonymous);
-  if (!email || !password) {
-    console.log("SKIP authenticated checks (no admin credentials supplied).");
-    return;
-  }
-
   const admin = createClient();
   try {
+    await checkPublicRoutes(origin, request, anonymous);
+    if (!email || !password) {
+      console.log("SKIP authenticated checks (no admin credentials supplied).");
+      return;
+    }
     await step(
       "Hosted admin login, identity, catalog, and schema export",
       async () => {
@@ -810,7 +1246,14 @@ contents through the same dashboard exporter but does not drive a browser.`);
     );
 
     if (withFixtures)
-      await fixtures(admin, anonymous, createClient, request, origin);
+      await fixtures(
+        admin,
+        anonymous,
+        createClient,
+        request,
+        origin,
+        Number(rows),
+      );
     else
       console.log(
         "SKIP schema and record writes (use --fixtures on a disposable deployment).",
@@ -820,6 +1263,7 @@ contents through the same dashboard exporter but does not drive a browser.`);
       await cleanup("Admin logout revokes the test session", () =>
         revokeSession(admin, "__admins", createClient),
       );
+    printLatencies(samples);
   }
 }
 
