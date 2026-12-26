@@ -10,10 +10,6 @@ import {
 } from "./projection";
 
 type ProjectedRecord = RecordColumns & Record<string, unknown>;
-type ReadableRecordCollection = Pick<
-  WritableRecordCollection,
-  "name" | "kind" | "catalogFields" | "revision"
->;
 
 export interface RecordList {
   page: number;
@@ -23,7 +19,7 @@ export interface RecordList {
   items: ProjectedRecord[];
 }
 
-function recordSelection(target: ReadableRecordCollection) {
+function recordSelection(target: WritableRecordCollection) {
   const { name: table } = target;
   const fields = publicRecordFields(target.kind, target.catalogFields);
   const columns = fields.map(({ name }) => `"${name}"`).join(", ");
@@ -32,7 +28,7 @@ function recordSelection(target: ReadableRecordCollection) {
 
 export async function listCollectionRecords(
   db: CollectionSchemaDatabase,
-  target: ReadableRecordCollection,
+  target: WritableRecordCollection,
   { page, perPage, offset }: RecordPage,
   { gate, filter }: RecordPolicy,
 ): Promise<RecordList | "schema_conflict" | "unauthorized"> {
@@ -86,7 +82,7 @@ export async function listCollectionRecords(
 
 export async function viewCollectionRecord(
   db: CollectionSchemaDatabase,
-  target: ReadableRecordCollection,
+  target: WritableRecordCollection,
   id: string,
   { gate, filter }: RecordPolicy,
 ): Promise<

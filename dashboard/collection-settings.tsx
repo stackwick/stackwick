@@ -11,7 +11,6 @@ import {
   type UpdateCollectionInput,
 } from "./api";
 import { CollectionRulesEditor } from "./collection-rules";
-import { RulePreviewPanel } from "./rule-preview";
 import { serializeChecks } from "./schema-checks";
 import {
   type FieldDraft,
@@ -329,15 +328,6 @@ export function CollectionSettings({
                   again.
                 </p>
               )}
-            {showRules && collection && (
-              <RulePreviewPanel
-                api={api}
-                collection={collection.name}
-                revision={revision}
-                catalog={catalog}
-                rules={rules}
-              />
-            )}
             {showRules && (
               <CollectionRulesEditor
                 rules={rules}

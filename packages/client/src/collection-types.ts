@@ -1,4 +1,4 @@
-import type { RecordPage, RecordValue } from "./types.js";
+import type { RecordValue } from "./types.js";
 
 export type CollectionKind = "base" | "auth";
 export type FieldType =
@@ -34,17 +34,6 @@ export interface CollectionIndex {
 export type RuleOperation = "list" | "view" | "create" | "update" | "delete";
 export type CollectionRules = Partial<Record<RuleOperation, string>>;
 export type CollectionRuleEdits = Partial<Record<RuleOperation, string | null>>;
-
-export type RulePreviewInput = {
-  revision: string;
-  source: string | null;
-  caller: { collection: string; id: string } | null;
-  query?: string;
-} & ({ operation: "list" } | { operation: "view"; recordId: string });
-
-export type RulePreviewResult =
-  | { operation: "view"; allowed: boolean }
-  | { operation: "list"; page: RecordPage };
 
 export interface CollectionDefinition {
   name: string;

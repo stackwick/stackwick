@@ -10,7 +10,6 @@ export {
   type RecordPage,
   type RecordValue,
   type RuleOperation,
-  type RulePreviewInput,
   StackwickApiError,
   type StackwickClient,
   type StackwickRecord,
