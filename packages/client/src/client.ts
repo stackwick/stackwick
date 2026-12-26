@@ -3,6 +3,8 @@ import type {
   CollectionCatalog,
   CollectionDetails,
   CreateCollectionInput,
+  RulePreviewInput,
+  RulePreviewResult,
   SchemaSnapshot,
   SchemaSnapshotImport,
   SchemaSnapshotImportResult,
@@ -51,6 +53,11 @@ export interface StackwickClient {
     input: UpdateCollectionInput,
     options?: RequestOptions,
   ): Promise<CollectionApply>;
+  previewRule(
+    collection: string,
+    input: RulePreviewInput,
+    options?: RequestOptions,
+  ): Promise<RulePreviewResult>;
   exportSchemaSnapshot(options?: RequestOptions): Promise<SchemaSnapshot>;
   importSchemaSnapshot(
     input: SchemaSnapshotImport,
@@ -277,6 +284,15 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
       return authorizedRequest({
         method: "PATCH",
         path: collectionPath(collection),
+        body: input,
+        signal: options.signal,
+      });
+    },
+
+    previewRule(collection, input, options = {}) {
+      return authorizedRequest({
+        method: "POST",
+        path: `${collectionPath(collection)}/rules/preview`,
         body: input,
         signal: options.signal,
       });

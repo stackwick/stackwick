@@ -6,7 +6,11 @@ import {
   isCatalogTableName,
   parseAppliedRecordFields,
 } from "../schema/collection-definition";
-import { callerFieldSlot, callerRuleField } from "./api-rule-compiler";
+import {
+  type CompiledApiRule,
+  callerFieldSlot,
+  callerRuleField,
+} from "./api-rule-compiler";
 import type { RequestReference } from "./api-rule-parser";
 import { decodeStoredRule } from "./rule-storage";
 
@@ -92,7 +96,38 @@ export function resolveRecordPolicy(
     target.kind === "auth";
   if ((target.isSystem && !firstAdminSetup) || target.rule === null)
     return null;
-  const rule = decodeStoredRule(target.rule);
+  const filter = bindRecordRule(
+    decodeStoredRule(target.rule),
+    session,
+    target,
+    request,
+    input,
+  );
+  if (filter === "invalid_rule_query") return filter;
+  let gate = allow;
+  if (session) {
+    const { collectionName, recordId, id, isSystem } = session;
+    if (!isCatalogTableName(collectionName, isSystem))
+      throw new Error("Invalid auth collection");
+    gate = {
+      sql: `EXISTS (SELECT 1 FROM __sessions AS sessions
+        JOIN "${collectionName}" AS account ON account.id = sessions.record_id
+        JOIN __collections AS catalog ON catalog.name = sessions.collection_name
+        WHERE sessions.id = ? AND sessions.collection_name = ? AND sessions.record_id = ?
+          AND catalog.kind = 'auth' AND catalog.is_system = ? AND ${liveSessionConditionsSql})`,
+      bindings: [id, collectionName, recordId, Number(isSystem)],
+    };
+  }
+  return { gate, filter };
+}
+
+export function bindRecordRule(
+  rule: CompiledApiRule,
+  caller: Pick<RequestSession, "collectionName" | "recordId"> | null,
+  target: { name: string; callerFields: string | null },
+  request: RuleRequest,
+  input: { id?: string; body?: unknown } = {},
+): CompiledRecordRule | "invalid_rule_query" {
   let sql = rule.sql;
   const bindings: (string | number | null)[] = [];
   let callerFields: FieldDefinition[] | undefined;
@@ -112,10 +147,9 @@ export function resolveRecordPolicy(
       if (!sql.includes(slot))
         throw new Error("Invalid stored caller field binding");
       if (
-        session &&
-        !session.isSystem &&
+        caller &&
         target.callerFields !== null &&
-        isCatalogTableName(session.collectionName, false)
+        isCatalogTableName(caller.collectionName, false)
       ) {
         callerFields ??= parseAppliedRecordFields(
           "auth",
@@ -127,9 +161,9 @@ export function resolveRecordPolicy(
           // the same catalog revision checked by the protected statement.
           sql = sql.replace(
             slot,
-            `(SELECT rule_caller."${field.name}" FROM "${session.collectionName}" AS rule_caller WHERE rule_caller.id = ?)`,
+            `(SELECT rule_caller."${field.name}" FROM "${caller.collectionName}" AS rule_caller WHERE rule_caller.id = ?)`,
           );
-          bindings.push(session.recordId);
+          bindings.push(caller.recordId);
           continue;
         }
       }
@@ -142,10 +176,10 @@ export function resolveRecordPolicy(
     } else if (binding.kind === "auth") {
       switch (binding.field) {
         case "id":
-          bindings.push(session?.recordId ?? null);
+          bindings.push(caller?.recordId ?? null);
           continue;
         case "collection":
-          bindings.push(session?.collectionName ?? null);
+          bindings.push(caller?.collectionName ?? null);
           continue;
         case "is_admin":
           bindings.push(0);
@@ -164,21 +198,7 @@ export function resolveRecordPolicy(
     }
     throw new Error("Unsupported stored API rule binding");
   }
-  let gate = allow;
-  if (session) {
-    const { collectionName, recordId, id, isSystem } = session;
-    if (!isCatalogTableName(collectionName, isSystem))
-      throw new Error("Invalid auth collection");
-    gate = {
-      sql: `EXISTS (SELECT 1 FROM __sessions AS sessions
-        JOIN "${collectionName}" AS account ON account.id = sessions.record_id
-        JOIN __collections AS catalog ON catalog.name = sessions.collection_name
-        WHERE sessions.id = ? AND sessions.collection_name = ? AND sessions.record_id = ?
-          AND catalog.kind = 'auth' AND catalog.is_system = ? AND ${liveSessionConditionsSql})`,
-      bindings: [id, collectionName, recordId, Number(isSystem)],
-    };
-  }
-  return { gate, filter: { sql, bindings } };
+  return { sql, bindings };
 }
 
 export function liveAdminPredicate(
@@ -186,8 +206,12 @@ export function liveAdminPredicate(
 ): CompiledRecordRule | null {
   if (session?.collectionName !== "__admins" || session.isSystem !== true)
     return null;
+  return liveAdminRuleGate(session.id);
+}
+
+export function liveAdminRuleGate(sessionId: string): CompiledRecordRule {
   return {
     sql: `EXISTS (${liveAdminSessions} AND sessions.id = ?)`,
-    bindings: [session.id],
+    bindings: [sessionId],
   };
 }

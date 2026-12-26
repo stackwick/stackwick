@@ -19,6 +19,8 @@ export type {
   FieldChecks,
   FieldType,
   RuleOperation,
+  RulePreviewInput,
+  RulePreviewResult,
   SchemaApplyIdentity,
   SchemaSnapshot,
   SchemaSnapshotImport,

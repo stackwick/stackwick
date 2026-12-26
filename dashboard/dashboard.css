@@ -1198,6 +1198,32 @@ input[type="file"]::file-selector-button {
   border-radius: var(--radius);
   background: #fff;
 }
+.rule-preview-fields {
+  display: grid;
+  align-content: start;
+  gap: 0.6rem;
+  min-width: 0;
+}
+.rule-preview-fields select {
+  width: 100%;
+  min-width: 0;
+}
+.rule-preview-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+.preview-outcome {
+  padding: 0.5rem 0.6rem;
+  border-radius: var(--radius);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.preview-outcome ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.15rem;
+}
 .rule-heading {
   display: flex;
   align-items: center;

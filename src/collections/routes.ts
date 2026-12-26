@@ -7,6 +7,7 @@ import {
   loginCollectionAccount,
   logoutCollectionSession,
 } from "../auth/sessions";
+import { ApiRuleError } from "../authorization/api-rule-lexer";
 import {
   apiError,
   apiSuccess,
@@ -30,6 +31,7 @@ import {
 import type { InputIssue } from "../validation";
 import type { CollectionBindings } from "./bindings";
 import { readCollectionCatalog } from "./catalog";
+import { parseRulePreview, previewCollectionRule } from "./rule-preview";
 
 const collectionRoutes = new Hono<{ Bindings: CollectionBindings }>();
 
@@ -196,6 +198,41 @@ collectionRoutes.patch("/:collection", limitCreateBody, async (context) => {
     return apiError(context, "schema_unavailable");
   }
 });
+
+collectionRoutes.post(
+  "/:collection/rules/preview",
+  limitJsonBody(32 * 1024),
+  async (context) => {
+    context.header("Cache-Control", "no-store");
+    const token = readBearerToken(context.req.header("Authorization"));
+    try {
+      const session = token
+        ? await resolveAdminSession(context.env.DB, token)
+        : null;
+      if (!session) return apiError(context, "unauthorized");
+      const body = await readJson(context);
+      if (!body) return apiError(context, "invalid_json");
+      const input = parseRulePreview(body.value);
+      if (!input) return apiError(context, "invalid_rule_preview");
+      const result = await previewCollectionRule(
+        context.env.DB,
+        session.id,
+        context.req.param("collection"),
+        input,
+      );
+      return typeof result === "string"
+        ? apiError(context, result)
+        : apiSuccess(context, result);
+    } catch (error) {
+      if (error instanceof ApiRuleError)
+        return apiError(context, "invalid_rule", {
+          message: error.message,
+          offset: error.offset,
+        });
+      return apiError(context, "rule_preview_unavailable");
+    }
+  },
+);
 
 collectionRoutes.route("/", recordRoutes);
 

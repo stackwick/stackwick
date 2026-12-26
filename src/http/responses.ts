@@ -7,6 +7,10 @@ const errors = {
   invalid_collection: [400, "Check the collection definition."],
   invalid_snapshot: [400, "Send a complete version 1 schema snapshot."],
   invalid_rule: [400, "Check the API rule expression."],
+  invalid_rule_preview: [
+    400,
+    "Choose a View or List rule, a record for View, and an existing application account or Anonymous.",
+  ],
   invalid_rule_query: [
     400,
     "Send only one value per query parameter used by the API rule.",
@@ -47,6 +51,10 @@ const errors = {
   schema_unavailable: [
     503,
     "The collection schema is temporarily unavailable.",
+  ],
+  rule_preview_unavailable: [
+    503,
+    "The rule preview could not run. Try again later.",
   ],
   list_unavailable: [503, "Records could not be listed. Try again later."],
   view_unavailable: [503, "The record could not be loaded. Try again later."],
