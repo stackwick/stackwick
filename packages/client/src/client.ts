@@ -26,7 +26,7 @@ export interface StackwickClient {
   health(options?: RequestOptions): Promise<HealthResponse>;
   ready(options?: RequestOptions): Promise<ReadyResponse>;
 
-  signIn(
+  authWithPassword(
     collection: string,
     credentials: Credentials,
     options?: RequestOptions,
@@ -214,7 +214,7 @@ function createStackwickClient(options: ClientOptions): StackwickClient {
       });
     },
 
-    async signIn(collection, credentials, options = {}) {
+    async authWithPassword(collection, credentials, options = {}) {
       const session = await transport.request<Session>({
         method: "POST",
         path: `${collectionPath(collection)}/auth-with-password`,

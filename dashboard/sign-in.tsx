@@ -33,7 +33,10 @@ export function SignIn({
         });
         setSetup(false);
       }
-      const { expiresAt } = await api.signIn(adminCollection, credentials);
+      const { expiresAt } = await api.authWithPassword(
+        adminCollection,
+        credentials,
+      );
       onSignIn(api, expiresAt);
     } catch (failure) {
       if (

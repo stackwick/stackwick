@@ -36,7 +36,7 @@ import type { Credentials, StackwickClient } from "@stackwick/client";
 type Note = { id: string; title: string };
 
 async function listNotes(client: StackwickClient, credentials: Credentials) {
-  await client.signIn("members", credentials);
+  await client.authWithPassword("members", credentials);
   const account = await client.me("members");
   const page = await client.listRecords<Note>("notes", { page: 1, perPage: 25 });
   return { account, notes: page.items, totalItems: page.totalItems };
@@ -65,7 +65,7 @@ Every HTTP method accepts an optional final options object with an `AbortSignal`
 | --- | --- |
 | `health(options?)` | `{ status: "ok" }` |
 | `ready(options?)` | `{ ready: true }`, or an API error with code `not_ready` |
-| `signIn(collection, { email, password }, options?)` | `{ token, expiresAt }`; sets the current bearer token |
+| `authWithPassword(collection, { email, password }, options?)` | `{ token, expiresAt }`; sets the current bearer token |
 | `me(collection, options?)` | The signed-in account's visible fields |
 | `signOut(collection, options?)` | `null`; revokes the current session and clears its token |
 | `listRecords(collection, options?)` | `{ page, perPage, totalPages, totalItems, items }`; pass `page` and `perPage` in the options object |

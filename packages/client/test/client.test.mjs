@@ -173,7 +173,7 @@ test("sign-in keeps the token in memory, notifies, and sign-out clears it", asyn
   });
 
   assert.equal(client.getToken(), undefined);
-  const session = await client.signIn("members", {
+  const session = await client.authWithPassword("members", {
     email: "member@example.test",
     password: "password",
   });
@@ -240,7 +240,7 @@ test("sign-in omits an existing token and failed sign-out keeps the session", as
     fetch,
   });
 
-  await client.signIn("members", {
+  await client.authWithPassword("members", {
     email: "member@example.test",
     password: "password",
   });
@@ -336,7 +336,7 @@ test("token storage saves sign-in, restores across clients, and clears on logout
     },
   };
 
-  await createStackwickClient(options).signIn("members", {
+  await createStackwickClient(options).authWithPassword("members", {
     email: "member@example.test",
     password: "unused",
   });
@@ -424,7 +424,7 @@ test("a malformed sign-in response leaves the previous token intact", async () =
     fetch: async () => response({}),
   });
   await assert.rejects(
-    client.signIn("members", {
+    client.authWithPassword("members", {
       email: "member@example.test",
       password: "unused",
     }),

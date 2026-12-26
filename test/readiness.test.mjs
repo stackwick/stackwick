@@ -152,7 +152,7 @@ test("npm client signs in and operates on records through the local Worker", asy
     ...credentials,
     name: "Client test",
   });
-  await client.signIn("__admins", credentials);
+  await client.authWithPassword("__admins", credentials);
   const restarted = createStackwickClient(options);
   assert.deepEqual(await restarted.me("__admins"), admin);
   assert.deepEqual((await restarted.listRecords("__admins")).items, [admin]);
@@ -191,7 +191,7 @@ test("npm client manages the collection catalog and snapshots as an admin", asyn
     ...credentials,
     name: "Client test",
   });
-  await client.signIn("__admins", credentials);
+  await client.authWithPassword("__admins", credentials);
   const initial = await client.listCollections();
   assert.ok(
     initial.collections.some(
