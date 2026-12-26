@@ -9,39 +9,15 @@ import {
   type StackwickClient,
   type StackwickRecord,
 } from "./api";
+import { isCredential, writableRecordFields } from "./record-fields";
 
 type Draft = Partial<Record<string, string | null>>;
-
-function editableFields(collection: Collection, creating: boolean) {
-  // Session principals are set at creation, and the verifier and creation
-  // time are server-managed on both create and update.
-  const session = collection.name === "__sessions";
-  const fixedSessionFields = session
-    ? new Set(["collection_name", "record_id"])
-    : null;
-  return collection.fields.filter(
-    ({ name, generated }) =>
-      name !== "id" &&
-      !generated &&
-      !(collection.kind === "auth" && name === "password_verifier") &&
-      name !== "token_verifier" &&
-      !(session && name === "created_at") &&
-      (creating || !fixedSessionFields?.has(name)),
-  );
-}
 
 function initialValue(field: CollectionField, record: StackwickRecord | null) {
   if (!record || field.hidden || !Object.hasOwn(record, field.name))
     return undefined;
   const value = record[field.name];
   return value === null ? null : String(value);
-}
-
-function isCredential(collection: Collection, field: CollectionField) {
-  return (
-    collection.kind === "auth" &&
-    (field.name === "email" || field.name === "password")
-  );
 }
 
 export function RecordForm({
@@ -61,7 +37,7 @@ export function RecordForm({
 }) {
   const [draft, setDraft] = useState<Draft>({});
   const [numberErrors, setNumberErrors] = useState<string[]>([]);
-  const fields = editableFields(collection, !record);
+  const fields = writableRecordFields(collection, !record);
   const fieldNames = new Set(fields.map(({ name }) => name));
   const drafted = (name: string) =>
     Object.hasOwn(draft, name) ? draft[name] : undefined;

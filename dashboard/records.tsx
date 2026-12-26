@@ -13,6 +13,7 @@ import type {
   StackwickRecord,
 } from "./api";
 import { RecordForm } from "./record-form";
+import { RecordRequests } from "./record-requests";
 
 export function Records({
   collection,
@@ -26,6 +27,7 @@ export function Records({
   const [page, setPage] = useState(1);
   const [record, setRecord] = useState<StackwickRecord | null>(null);
   const [creating, setCreating] = useState(false);
+  const [showRequests, setShowRequests] = useState(false);
   const client = useQueryClient();
   const recordPages = ["records", collection.name];
   const result = useQuery({
@@ -56,6 +58,9 @@ export function Records({
         <div className="toolbar-actions">
           <button type="button" onClick={onSettings}>
             Collection settings
+          </button>
+          <button type="button" onClick={() => setShowRequests(true)}>
+            API requests
           </button>
           <button
             type="button"
@@ -167,6 +172,12 @@ export function Records({
             </button>
           </nav>
         </footer>
+      )}
+      {showRequests && (
+        <RecordRequests
+          collection={collection}
+          onClose={() => setShowRequests(false)}
+        />
       )}
       {(record || creating) && (
         <RecordDrawer
