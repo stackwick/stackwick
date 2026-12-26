@@ -94,7 +94,9 @@ An application collection can declare a `relation` field that points to one reco
 
 A relation accepts and returns a record ID as a nonempty string. A nullable relation accepts `null` to clear the link. Leaving a relation out of a record PATCH retains the current link without checking the target again. Record responses apply normal field visibility and return IDs without expanding the target records. API rules can compare relation IDs as text.
 
-When a write supplies a non-null relation ID, the Worker checks the target's `view` rule in the same D1 transaction as the write. A missing or inaccessible target yields the same `400` `invalid_record` with an `invalid_reference` detail on the relation field.
+The source collection's `create` or `update` rule controls who can set a relation. When an authorized write supplies a non-null relation ID, the Worker checks that the target exists in the same D1 transaction. A missing target yields `400` `invalid_record` with an `invalid_reference` detail on the relation field. The target collection's `view` and `list` rules still control reads of the target record.
+
+An authorized write that accepts arbitrary relation IDs can reveal whether a target ID exists. For self-authored posts, use `@auth.collection = "members" && @new.author = @auth.id` as the post's create rule, and `@auth.collection = "members" && @record.author = @auth.id && @new.author = @record.author` as its update rule. Members can then link posts to their own account without opening their account collection to direct reads.
 
 D1 enforces the foreign key and applies the relation's `onDelete` policy:
 

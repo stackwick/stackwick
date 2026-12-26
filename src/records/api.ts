@@ -103,17 +103,10 @@ export async function createCollectionRecord(
       target,
       input.value,
       rule,
-      request.session,
       request.passwordPepper,
     );
   } else {
-    result = await createBaseRecord(
-      request.db,
-      target,
-      body,
-      rule,
-      request.session,
-    );
+    result = await createBaseRecord(request.db, target, body, rule);
   }
   switch (result.status) {
     case "created":
@@ -223,18 +216,10 @@ export async function updateCollectionRecord(
       id,
       input.value,
       rule,
-      request.session,
       request.passwordPepper,
     );
   } else {
-    result = await updateBaseRecord(
-      request.db,
-      target,
-      id,
-      body,
-      rule,
-      request.session,
-    );
+    result = await updateBaseRecord(request.db, target, id, body, rule);
   }
   switch (result.status) {
     case "updated":

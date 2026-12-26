@@ -58,12 +58,11 @@ export async function createBaseRecord(
   target: WritableRecordCollection,
   input: unknown,
   rule: CompiledRecordRule,
-  session: RequestSession | null,
 ): Promise<CreateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const values = parseNewRecordValues(target.fields, input);
   if (values.issues) return { status: "invalid", issues: values.issues };
-  return insertCollectionRecord(db, target, values.value, rule, session);
+  return insertCollectionRecord(db, target, values.value, rule);
 }
 
 export async function insertCollectionRecord(
@@ -71,7 +70,6 @@ export async function insertCollectionRecord(
   target: WritableRecordCollection,
   values: readonly StoredRecordValue[],
   rule: CompiledRecordRule,
-  session: RequestSession | null,
   identity: readonly [
     column: "email" | "password_verifier",
     value: string,
@@ -103,7 +101,6 @@ export async function insertCollectionRecord(
     fields,
     new Map(fields.map(({ name }, index) => [name, values[index]])),
     revision,
-    session,
   );
   if (checks === "conflict") return { status: "conflict" };
   const input = `WITH __record_input(input_json) AS (VALUES (?))${checks ? relationInputSql : ""}`;
@@ -163,12 +160,11 @@ export async function updateBaseRecord(
   id: string,
   input: unknown,
   rule: RecordPolicy,
-  session: RequestSession | null,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "base") return { status: "missing" };
   const changes = parseRecordUpdate(target.fields, input);
   if (changes.issues) return { status: "invalid", issues: changes.issues };
-  return writeRecordUpdate(db, target, id, changes.value, rule, session);
+  return writeRecordUpdate(db, target, id, changes.value, rule);
 }
 
 export async function writeRecordUpdate(
@@ -177,7 +173,6 @@ export async function writeRecordUpdate(
   id: string,
   changes: readonly RecordFieldValue[],
   { gate, filter }: RecordPolicy,
-  session: RequestSession | null,
 ): Promise<UpdateRecordResult> {
   if (changes.length === 0)
     return {
@@ -222,7 +217,6 @@ export async function writeRecordUpdate(
     target.fields,
     new Map(changes),
     revision,
-    session,
   );
   if (checks === "conflict") return { status: "conflict" };
   const input = `WITH __rule_patch(input_json) AS (VALUES (?))${checks ? relationInputSql : ""}`;
@@ -347,5 +341,3 @@ export async function deleteCollectionRecord(
     return "last_admin";
   return "record_missing";
 }
-
-import type { RequestSession } from "../auth/request-session";

@@ -2958,7 +2958,7 @@ test("managed catalog fields protect storage columns and drop removed applicatio
   ]);
 });
 
-test("single-record relations preserve target access and apply foreign-key delete policies", async (t) => {
+test("single-record relations use source write rules and apply foreign-key delete policies", async (t) => {
   const persist = await mkdtemp(join(tmpdir(), "stackwick-relations-"));
   t.after(() => rm(persist, { recursive: true, force: true }));
   await applyLocalMigrations(persist);
@@ -3041,8 +3041,7 @@ test("single-record relations preserve target access and apply foreign-key delet
     );
   assert.equal(
     (
-      await patchSchema("members", members, "member-view", "create-posts", {
-        view: '@auth.collection = "members" && @record.id = @auth.id',
+      await patchSchema("members", members, "member-delete", "create-posts", {
         delete: '@auth.collection = "members" && @record.id = @auth.id',
       })
     ).status,
@@ -3050,8 +3049,8 @@ test("single-record relations preserve target access and apply foreign-key delet
   );
   assert.equal(
     (
-      await patchSchema("posts", posts, "post-writes", "member-view", {
-        create: '@auth.collection = "members" && @new.author != ""',
+      await patchSchema("posts", posts, "post-writes", "member-delete", {
+        create: '@auth.collection = "members" && @new.author = @auth.id',
         update: '@auth.collection = "members"',
       })
     ).status,
@@ -3071,42 +3070,54 @@ test("single-record relations preserve target access and apply foreign-key delet
   const bob = await createMember("bob@example.test");
   const createPost = (author, bearer = alice.token) =>
     send("POST", "/posts/records", { title: "Linked", author }, bearer);
-  const inaccessible = await createPost(bob.id);
-  const nonexistent = await createPost(randomUUID());
-  assert.equal(inaccessible.status, 400);
-  assert.equal(nonexistent.status, 400);
-  const referenceError = await assertError(inaccessible, "invalid_record");
-  assert.deepEqual(referenceError.details, [
-    { field: "author", code: "invalid_reference" },
-  ]);
-  assert.deepEqual(
-    await assertError(nonexistent, "invalid_record"),
-    referenceError,
-  );
+  const alicePath = `/members/records/${alice.id}`;
+  const lockedView = await send("GET", alicePath, undefined, alice.token);
+  assert.equal(lockedView.status, 401);
+  await assertError(lockedView, "unauthorized");
 
   const linked = await createPost(alice.id);
   assert.equal(linked.status, 201);
   const post = await linked.json();
   assert.equal(post.author, alice.id);
   const postPath = `/posts/records/${post.id}`;
-  const alicePath = `/members/records/${alice.id}`;
+  for (const author of [bob.id, randomUUID()]) {
+    const denied = await createPost(author);
+    assert.equal(denied.status, 401);
+    await assertError(denied, "unauthorized");
+  }
+
+  const nonexistent = await createPost(randomUUID(), token);
+  assert.equal(nonexistent.status, 400);
+  const referenceError = await assertError(nonexistent, "invalid_record");
+  assert.deepEqual(referenceError.details, [
+    { field: "author", code: "invalid_reference" },
+  ]);
+
   const deniedDelete = await send("DELETE", alicePath, undefined, token);
   assert.equal(deniedDelete.status, 409);
   await assertError(deniedDelete, "relation_conflict");
-  const deniedUpdate = await send(
+  const relinked = await send(
     "PATCH",
     postPath,
     { author: bob.id },
     alice.token,
   );
-  assert.equal(deniedUpdate.status, 400);
+  assert.equal(relinked.status, 200);
+  assert.equal((await relinked.json()).author, bob.id);
+  const missingUpdate = await send(
+    "PATCH",
+    postPath,
+    { author: randomUUID() },
+    alice.token,
+  );
+  assert.equal(missingUpdate.status, 400);
   assert.deepEqual(
-    await assertError(deniedUpdate, "invalid_record"),
+    await assertError(missingUpdate, "invalid_record"),
     referenceError,
   );
   const update = await send("PATCH", postPath, { title: "Edited" }, bob.token);
   assert.equal(update.status, 200);
-  assert.equal((await update.json()).author, alice.id);
+  assert.equal((await update.json()).author, bob.id);
   const cleared = await send("PATCH", postPath, { author: null }, alice.token);
   assert.equal(cleared.status, 200);
   assert.equal((await cleared.json()).author, null);

@@ -46,7 +46,6 @@ export async function createAuthAccount(
   target: WritableRecordCollection,
   { credentials, values }: AccountCreateInput,
   rule: CompiledRecordRule,
-  session: RequestSession | null,
   passwordPepper: string | undefined,
 ): Promise<CreateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
@@ -54,7 +53,7 @@ export async function createAuthAccount(
     credentials.password,
     passwordPepper,
   );
-  return insertCollectionRecord(db, target, values, rule, session, [
+  return insertCollectionRecord(db, target, values, rule, [
     ["email", credentials.email],
     ["password_verifier", verifier],
   ]);
@@ -66,7 +65,6 @@ export async function updateAuthAccount(
   id: string,
   { credentials, changes }: AccountUpdateInput,
   rule: RecordPolicy,
-  session: RequestSession | null,
   passwordPepper: string | undefined,
 ): Promise<UpdateRecordResult> {
   if (target.kind !== "auth") return { status: "missing" };
@@ -78,7 +76,7 @@ export async function updateAuthAccount(
       await createPasswordVerifier(credentials.password, passwordPepper),
     ]);
   }
-  return writeRecordUpdate(db, target, id, changes, rule, session);
+  return writeRecordUpdate(db, target, id, changes, rule);
 }
 
 type AccountRecord = RecordColumns & Record<string, unknown>;
@@ -113,5 +111,3 @@ export async function readCollectionIdentity(
   if (currentRevision !== revision) return "schema_conflict";
   return projectCollectionRecord(visibleFields, record);
 }
-
-import type { RequestSession } from "./request-session";
