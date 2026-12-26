@@ -12,6 +12,7 @@ This specification covers the rules language for collection records. Each collec
 | List membership | `expression in [literal, ...]` |
 | Null tests | `is null`, `is not null` |
 | Grouping | `(expression)` |
+| Text operations | `starts_with(text, prefix)`, `length(text)` |
 | Collection lookup | `exists(collection, predicate)` |
 | Collection emptiness | `empty(collection)` |
 
@@ -23,6 +24,8 @@ A rule must have boolean type. Boolean operators take boolean operands, with no 
 
 Ordering operators accept numbers, or timestamps compared with another timestamp or a canonical UTC timestamp string literal (with milliseconds). For example, `@record.published_at <= @now` grants access once a non-null publication time is reached. Timestamp equality still works with text operands, including existing rules; ordinary text fields and query values do not gain chronological ordering.
 
+`starts_with(@new.slug, "docs-")` compares a literal prefix case-sensitively; `%` and `_` have no special meaning. The empty prefix matches every non-null text value. `length(@new.title) <= 120` counts Unicode code points, including separate combining marks. Both functions propagate null and require text operands. `length` returns null for text containing a NUL character rather than using SQLite's truncated length. Use collection field checks for limits that apply to every write.
+
 Comparisons involving a null value produce unknown. Boolean operators use SQL's three-valued logic: `!unknown` is unknown, `false && unknown` is false, and `true || unknown` is true. Only a final true grants access. Use `is null` or `is not null` to test for null; reject a literal `null` in an ordinary comparison.
 
 ## Scopes
@@ -31,12 +34,19 @@ Comparisons involving a null value produce unknown. Boolean operators use SQL's 
 | --- | --- | --- |
 | `@auth.id`, `@auth.collection` | Live caller's account ID and collection; null for anonymous callers | All |
 | `@auth.is_admin` | Whether the caller has a live system admin session; false for anonymous callers | All |
+| `@auth.collection_name.field` | Visible field from the live caller's record in the named application auth collection | All |
 | `@record.field` | Stored row before any mutation | List, view, update, delete |
 | `@new.field` | Validated candidate row, including retained values on a partial update | Create, update |
 | `@new.field:changed` | Whether the candidate field differs from the stored value | Update |
 | `@now` | Server UTC timestamp, captured once during rule evaluation and reused throughout the request | All |
 
 Use `!@new.content:changed` to allow a PATCH that leaves `content` unchanged, including resubmitting the same value. Omission leaves a writable field unchanged; clearing a non-null value or assigning a value to a null field counts as a change. Two null values count as unchanged. A generated field can change even when omitted. To reject any submission of a writable field, including the same value, use `!@request.body.content:isset`.
+
+### Live caller fields
+
+`@auth.users.role in ["editor", "owner"]` reads `role` from the caller's current `users` record in the same D1 statement as the rule. It reads as null for anonymous callers and accounts from any other auth collection. The explicit collection name keeps accounts from different collections separate, even if they have the same ID or field names. Hidden fields and credentials are unavailable. Changes to the account take effect on the next request without signing in again.
+
+For a role used in authorization, leave the account Create rule admin-only or require a safe signup role in `@new.role`. If users can edit their own profiles, include `!@new.role:changed` in the account Update rule so they cannot grant themselves privileges. These references do not change who can write the field.
 
 ### Request context
 
@@ -62,6 +72,14 @@ Private credentials and session storage are never available as rule fields. The 
 An unset rule is admin-only. `true` grants public access for the operation; `false` grants no access beyond the live superuser bypass. System invariants apply even when a rule grants access or a superuser bypasses it.
 
 ## Collection lookups
+
+### Single-hop relation traversal
+
+`@record.project.owner = @auth.id` reads the visible `owner` field on the project linked by `project`. Use `@new.project.owner` to read through the proposed link on Create or Update. A null link or missing target returns null. A terminal relation field yields its stored ID; following a second link is unsupported.
+
+Like `exists`, traversal reads application data directly for authorization. The target's View/List rules still govern record API reads, and hidden fields and credentials cannot be read through a link. A grant or denial may reveal facts about a related row, so use only fields suitable for that policy.
+
+### Existence and emptiness
 
 ```text
 @auth.collection = "users" &&

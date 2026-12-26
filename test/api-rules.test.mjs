@@ -31,6 +31,126 @@ const context = {
   catalog: [notes, members],
 };
 
+test("caller fields query only the named auth collection and hide private fields", (t) => {
+  const users = collection(
+    "users",
+    [
+      field("role", "text"),
+      field("secret", "text", true),
+      field("email", "text"),
+    ],
+    "auth",
+  );
+  const caller = { ...context, catalog: [...context.catalog, users] };
+  const compiled = compileApiRule('@auth.users.role = "editor"', caller);
+  assert.deepEqual(compiled.dependencies, [
+    { collection: "users", field: "role", visible: true },
+  ]);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(
+    "CREATE TABLE users (id TEXT PRIMARY KEY, role TEXT); INSERT INTO users VALUES ('alice', 'reader')",
+  );
+  const sql = db.prepare(`SELECT 1 WHERE ${compiled.sql}`);
+  const check = (collectionName, id) =>
+    sql.get(
+      ...compiled.bindings.map((binding) =>
+        binding.kind === "literal"
+          ? binding.value
+          : binding.field === "collection"
+            ? collectionName
+            : id,
+      ),
+    );
+  assert.equal(check("users", "alice"), undefined);
+  db.exec("UPDATE users SET role = 'editor' WHERE id = 'alice'");
+  assert.ok(check("users", "alice"));
+  assert.equal(check("partners", "alice"), undefined);
+  assert.equal(check(null, null), undefined);
+  for (const source of [
+    "@auth.users.secret is null",
+    "@auth.users.email is null",
+    "@auth.users.missing is null",
+    "@auth.notes.project_id is null",
+    "@auth.__admins.id is null",
+  ])
+    assert.throws(() => compileApiRule(source, caller), { phase: "compile" });
+});
+
+test("text predicates handle literal prefixes, Unicode length and nulls", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const check = (source, input) => {
+    const compiled = compileApiRule(source, context);
+    return db
+      .prepare(
+        `SELECT ${compiled.sql} AS result FROM (SELECT ? AS project_id) AS rule_record`,
+      )
+      .get(...compiled.bindings.map(({ value }) => value), input).result;
+  };
+  const prefix = 'starts_with(@record.project_id, "%_é")';
+  assert.equal(check(prefix, "%_é😀"), 1);
+  assert.equal(check(prefix, "aé😀"), 0);
+  assert.equal(check(prefix, "%_É😀"), 0);
+  assert.equal(check(prefix, null), null);
+  assert.equal(check('starts_with(@record.project_id, "")', ""), 1);
+  assert.equal(check("length(@record.project_id) = 3", "e\u0301😀"), 1);
+  assert.equal(check("length(@record.project_id) = 0", ""), 1);
+  assert.equal(check("length(@record.project_id) > 0", null), null);
+  assert.equal(check("length(@record.project_id) <= 1", "a\0b"), null);
+  for (const source of [
+    'starts_with(1, "x")',
+    'starts_with("x")',
+    'starts_with("x", "x", "x")',
+    "length(true) = 1",
+    "length() = 0",
+  ])
+    assert.throws(() => compileApiRule(source, context), {
+      name: "ApiRuleError",
+    });
+});
+
+test("a single relation hop is typed, tracks both fields, and resolves missing links to null", (t) => {
+  const relation = {
+    ...field("author", "relation"),
+    target: "project_members",
+  };
+  const target = collection("project_members", [
+    field("verified", "boolean"),
+    field("secret", "text", true),
+  ]);
+  const linked = {
+    ...context,
+    catalog: [collection("notes", [relation]), target],
+  };
+  const rule = compileApiRule("@record.author.verified", linked);
+  assert.deepEqual(rule.dependencies, [
+    { collection: "notes", field: "author", visible: false },
+    { collection: "project_members", field: "verified", visible: true },
+  ]);
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(
+    "CREATE TABLE project_members (id TEXT PRIMARY KEY, verified INT); INSERT INTO project_members VALUES ('alice', 1), ('bob', 0)",
+  );
+  const check = db.prepare(
+    `SELECT ${rule.sql} AS verified FROM (SELECT ? AS author) AS rule_record`,
+  );
+  assert.equal(check.get("alice").verified, 1);
+  assert.equal(check.get("bob").verified, 0);
+  assert.equal(check.get("unknown").verified, null);
+  assert.equal(check.get(null).verified, null);
+  for (const source of [
+    "@record.author.secret is null",
+    "@record.id.verified",
+    "@new.author.verified",
+    "@record.author.verified.extra",
+  ])
+    assert.throws(() => compileApiRule(source, linked), {
+      name: "ApiRuleError",
+    });
+});
+
 test("compiles a deterministic, correlated membership predicate", (t) => {
   const source = `@auth.collection = "users" &&
     exists(project_members, project_members.project_id = @record.project_id &&

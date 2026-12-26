@@ -179,6 +179,19 @@ export function compileApiRule(
 
   type SqlExpression = { type: Scalar; sql: string };
 
+  function rowAlias(scope: string) {
+    if (scope === "@record" && operation !== "create") return "rule_record";
+    if (scope === "@new" && (operation === "create" || operation === "update"))
+      return "rule_new";
+  }
+
+  function textArgument(node: RuleExpression, lookup?: CatalogEntry): string {
+    const { type, sql } = emit(node, lookup);
+    if (type !== "text" && type !== "null")
+      reject(node.offset, "Expected a text argument");
+    return sql;
+  }
+
   function predicate(node: RuleExpression, lookup?: CatalogEntry): string {
     const value = emit(node, lookup);
     if (value.type !== "boolean")
@@ -219,19 +232,75 @@ export function compileApiRule(
             sql: bind({ kind: "auth", field: authField }, offset),
           };
         }
-        if (scope === "@record" && operation !== "create") {
-          return fieldReference(target, field, "rule_record", false, offset);
-        }
-        if (
-          scope === "@new" &&
-          (operation === "create" || operation === "update")
-        ) {
-          return fieldReference(target, field, "rule_new", false, offset);
-        }
+        const alias = rowAlias(scope);
+        if (alias) return fieldReference(target, field, alias, false, offset);
         if (lookup && scope === lookup.name) {
           return fieldReference(lookup, field, "rule_lookup", true, offset);
         }
         return reject(offset, `Scope '${scope}' is not available here`);
+      }
+      case "qualified_reference": {
+        const { scope, qualifier, field, offset } = node;
+        if (scope === "@auth") {
+          const account = catalog.find(({ name }) => name === qualifier);
+          if (
+            !account ||
+            account.kind !== "auth" ||
+            account.isSystem ||
+            !isCatalogTableName(account.name, false)
+          )
+            reject(
+              offset,
+              "Caller field requires an application auth collection",
+            );
+          const { type, sql } = fieldReference(
+            account,
+            field,
+            "rule_caller",
+            true,
+            offset,
+          );
+          const callerCollection = bind(
+            { kind: "auth", field: "collection" },
+            offset,
+          );
+          const expectedCollection = bind(
+            { kind: "literal", value: account.name },
+            offset,
+          );
+          const callerId = bind({ kind: "auth", field: "id" }, offset);
+          return {
+            type,
+            sql: `(CASE WHEN ${callerCollection} = ${expectedCollection} THEN
+              (SELECT ${sql} FROM "${account.name}" AS "rule_caller" WHERE "rule_caller"."id" = ${callerId})
+            END)`,
+          };
+        }
+
+        const alias = rowAlias(scope);
+        if (!alias) reject(offset, `Scope '${scope}' is not available here`);
+        const relation = target.fields.find(({ name }) => name === qualifier);
+        if (relation?.type !== "relation")
+          reject(offset, `Field '${qualifier}' is not a relation`);
+        const related = catalog.find(({ name }) => name === relation.target);
+        if (
+          !related ||
+          related.isSystem ||
+          !isCatalogTableName(related.name, false)
+        )
+          reject(offset, "Relation requires an application collection");
+        const source = fieldReference(target, qualifier, alias, false, offset);
+        const { type, sql } = fieldReference(
+          related,
+          field,
+          "rule_related",
+          true,
+          offset,
+        );
+        return {
+          type,
+          sql: `(SELECT ${sql} FROM "${related.name}" AS "rule_related" WHERE "rule_related"."id" = ${source.sql})`,
+        };
       }
       case "request":
         return {
@@ -243,6 +312,19 @@ export function compileApiRule(
         };
       case "now":
         return { type: "timestamp", sql: bind({ kind: "now" }, node.offset) };
+      case "length": {
+        const operand = textArgument(node.operand, lookup);
+        // SQLite length(TEXT) stops at NUL. Do not authorize using a truncated count.
+        return {
+          type: "integer",
+          sql: `(SELECT CASE WHEN instr(value, char(0)) = 0 THEN length(value) END FROM (SELECT ${operand} AS value))`,
+        };
+      }
+      case "starts_with": {
+        const operand = textArgument(node.operand, lookup);
+        const prefix = textArgument(node.prefix, lookup);
+        return { type: "boolean", sql: `(instr(${operand}, ${prefix}) = 1)` };
+      }
       case "changed": {
         const { field, offset } = node;
         if (operation !== "update")

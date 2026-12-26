@@ -3078,6 +3078,7 @@ test("single-record relations use source write rules and apply foreign-key delet
       parentRevision: "root",
       name: "members",
       kind: "auth",
+      fields: [{ name: "role", type: "text", default: "reader" }],
     },
     token,
   );
@@ -3112,6 +3113,8 @@ test("single-record relations use source write rules and apply foreign-key delet
     (
       await patchSchema("members", members, "member-delete", "create-posts", {
         delete: '@auth.collection = "members" && @record.id = @auth.id',
+        update:
+          '@auth.collection = "members" && @record.id = @auth.id && !@new.role:changed',
       })
     ).status,
     200,
@@ -3119,8 +3122,10 @@ test("single-record relations use source write rules and apply foreign-key delet
   assert.equal(
     (
       await patchSchema("posts", posts, "post-writes", "member-delete", {
-        create: '@auth.collection = "members" && @new.author = @auth.id',
+        create:
+          '@auth.collection = "members" && @new.author.id = @auth.id && starts_with(@new.title, "Linked")',
         update: '@auth.collection = "members"',
+        view: '@auth.members.role = "editor" && @record.author.id = @auth.id && length(@record.title) <= 6',
       })
     ).status,
     200,
@@ -3149,6 +3154,47 @@ test("single-record relations use source write rules and apply foreign-key delet
   const post = await linked.json();
   assert.equal(post.author, alice.id);
   const postPath = `/posts/records/${post.id}`;
+  const readPost = (bearer) => send("GET", postPath, undefined, bearer);
+  const setRole = (role, bearer = token) =>
+    send("PATCH", alicePath, { role }, bearer);
+  assert.equal((await readPost(alice.token)).status, 404);
+  assert.equal((await setRole("editor", alice.token)).status, 404);
+  assert.equal((await setRole("editor")).status, 200);
+  assert.equal((await readPost(alice.token)).status, 200);
+  assert.equal((await readPost(bob.token)).status, 404);
+  assert.equal((await readPost()).status, 404);
+  assert.equal((await setRole("reader")).status, 200);
+  assert.equal((await readPost(alice.token)).status, 404);
+  assert.equal(
+    (
+      await send(
+        "POST",
+        "/posts/records",
+        {
+          title: "Wrong prefix",
+          author: alice.id,
+        },
+        alice.token,
+      )
+    ).status,
+    401,
+  );
+  const hideRole = await patchSchema(
+    "members",
+    {
+      ...members,
+      fields: members.fields.map((field) =>
+        field.name === "role" ? { ...field, hidden: true } : field,
+      ),
+    },
+    "hide-role",
+    "post-writes",
+  );
+  assert.equal(hideRole.status, 400);
+  assert.equal(
+    (await assertError(hideRole, "invalid_rule")).details[0].field,
+    "posts.rules.view",
+  );
   for (const author of [bob.id, randomUUID()]) {
     const denied = await createPost(author);
     assert.equal(denied.status, 401);

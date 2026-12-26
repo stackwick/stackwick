@@ -15,12 +15,20 @@ type RuleLiteral = {
 type RuleNode =
   | RuleLiteral
   | { kind: "reference"; scope: string; field: string }
+  | {
+      kind: "qualified_reference";
+      scope: string;
+      qualifier: string;
+      field: string;
+    }
   | { kind: "request"; reference: RequestReference }
   | { kind: "now" }
   | { kind: "changed"; field: string }
   | { kind: "in"; operand: RuleExpression; values: RuleLiteral[] }
   | { kind: "not"; operand: RuleExpression }
   | { kind: "null_test"; operand: RuleExpression; negated: boolean }
+  | { kind: "length"; operand: RuleExpression }
+  | { kind: "starts_with"; operand: RuleExpression; prefix: RuleExpression }
   | {
       kind: "binary";
       operator: Comparison | "&&" | "||";
@@ -137,6 +145,15 @@ export function parseApiRule(source: string): RuleExpression {
       if (scope === "@request")
         return { kind: "request", reference: requestReference(), offset };
       const field = word();
+      if (accept("symbol", ".")) {
+        return {
+          kind: "qualified_reference",
+          scope,
+          qualifier: field,
+          field: word(),
+          offset,
+        };
+      }
       if (scope === "@new" && accept("symbol", ":")) {
         expect("word", "changed");
         return { kind: "changed", field, offset };
@@ -147,6 +164,18 @@ export function parseApiRule(source: string): RuleExpression {
     // Keywords can still be catalog names when followed by a dot.
     if (accept("symbol", ".")) {
       return { kind: "reference", scope: name, field: word(), offset };
+    }
+    if (name === "length" || name === "starts_with") {
+      expect("symbol", "(");
+      const operand = disjunction(depth + 1);
+      if (name === "length") {
+        expect("symbol", ")");
+        return { kind: name, operand, offset };
+      }
+      expect("symbol", ",");
+      const prefix = disjunction(depth + 1);
+      expect("symbol", ")");
+      return { kind: name, operand, prefix, offset };
     }
     if (name === "exists" || name === "empty") {
       expect("symbol", "(");
@@ -163,7 +192,7 @@ export function parseApiRule(source: string): RuleExpression {
     throw new ApiRuleError(
       "parse",
       offset,
-      "Expected a literal, reference, or lookup",
+      "Expected a literal, reference, or function call",
     );
   }
 

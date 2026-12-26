@@ -92,7 +92,7 @@ An application collection can declare a `relation` field that points to one reco
 { "name": "author", "type": "relation", "target": "members", "required": true, "onDelete": "cascade" }
 ```
 
-A relation accepts and returns a record ID as a nonempty string. A nullable relation accepts `null` to clear the link. Leaving a relation out of a record PATCH retains the current link without checking the target again. Record responses apply normal field visibility and return IDs without expanding the target records. API rules can compare relation IDs as text.
+A relation accepts and returns a record ID as a nonempty string. A nullable relation accepts `null` to clear the link. Leaving a relation out of a record PATCH retains the current link without checking the target again. Record responses apply normal field visibility and return IDs without expanding the target records. [API rules](api-rules.md#single-hop-relation-traversal) can compare relation IDs as text or read a visible field across one link.
 
 The source collection's `create` or `update` rule controls who can set a relation. When an authorized write supplies a non-null relation ID, the Worker checks that the target exists in the same D1 transaction. A missing target yields `400` `invalid_record` with an `invalid_reference` detail on the relation field. The target collection's `view` and `list` rules still control reads of the target record.
 
