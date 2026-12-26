@@ -6,10 +6,13 @@ import type {
   StackwickClient,
   StackwickRecord,
 } from "./api";
+import { downloadFile } from "./download-file";
 import {
   RecordBrowseControls,
   type RecordBrowseOptions,
 } from "./record-browse-controls";
+import { exportRecordCsv } from "./record-csv";
+import { recordTableFields } from "./record-fields";
 import { RecordForm } from "./record-form";
 import { RecordRequests } from "./record-requests";
 
@@ -28,26 +31,12 @@ export function Records({
   const [showRequests, setShowRequests] = useState(false);
   const [browse, setBrowse] = useState<RecordBrowseOptions>({});
   const client = useQueryClient();
-  // Hidden fields, including the session verifier, never appear in record responses.
-  const visible = collection.fields.filter(
-    ({ name, hidden }) =>
-      (name === "id" || !hidden) &&
-      !(
-        collection.kind === "auth" &&
-        ["email", "password", "password_verifier"].includes(name)
-      ) &&
-      !(collection.name === "__sessions" && name === "token_verifier"),
-  );
-  const recordFields = [
-    ...visible.filter(({ name }) => name === "id"),
-    ...visible.filter(({ name, generated }) => name !== "id" && !generated),
-    ...visible.filter(({ generated }) => generated),
-  ];
+  const recordFields = recordTableFields(collection);
   const options = {
-    filter: visible.some(({ name }) => name === browse.filter?.field)
+    filter: recordFields.some(({ name }) => name === browse.filter?.field)
       ? browse.filter
       : undefined,
-    sort: visible.some(({ name }) => name === browse.sort?.field)
+    sort: recordFields.some(({ name }) => name === browse.sort?.field)
       ? browse.sort
       : undefined,
   };
@@ -67,6 +56,34 @@ export function Records({
   useEffect(() => {
     if (page > availablePage) setPage(availablePage);
   }, [page, availablePage]);
+
+  const exportRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => exportRequest.current?.abort(), []);
+  const exportCsv = useMutation({
+    gcTime: 0,
+    async mutationFn(input: {
+      options: RecordBrowseOptions;
+      signal: AbortSignal;
+    }) {
+      const csv = await exportRecordCsv(
+        api,
+        collection.name,
+        input.options,
+        input.signal,
+      );
+      if (!input.signal.aborted) downloadFile(csv, `${collection.name}.csv`);
+    },
+    onSettled() {
+      exportRequest.current = null;
+    },
+  });
+
+  function downloadRecords() {
+    if (exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
+    exportCsv.mutate({ options, signal: controller.signal });
+  }
 
   return (
     <>
@@ -90,6 +107,13 @@ export function Records({
           </button>
           <button type="button" onClick={() => setShowRequests(true)}>
             API requests
+          </button>
+          <button
+            type="button"
+            onClick={downloadRecords}
+            disabled={exportCsv.isPending}
+          >
+            {exportCsv.isPending ? "Exporting…" : "Export CSV"}
           </button>
           <button
             type="button"
@@ -117,6 +141,11 @@ export function Records({
           setPage(1);
         }}
       />
+      {exportCsv.error && (
+        <p role="alert" className="notice">
+          CSV export failed. {exportCsv.error.message}
+        </p>
+      )}
       {result.isPending && (
         <p role="status" className="notice">
           Loading records…

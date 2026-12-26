@@ -2,6 +2,23 @@ import type { Collection, CollectionField } from "./api";
 
 type RecordFieldCollection = Pick<Collection, "name" | "kind" | "fields">;
 
+export function recordTableFields(collection: RecordFieldCollection) {
+  const visible = collection.fields.filter(
+    ({ name, hidden }) =>
+      (name === "id" || !hidden) &&
+      !(
+        collection.kind === "auth" &&
+        ["email", "password", "password_verifier"].includes(name)
+      ) &&
+      !(collection.name === "__sessions" && name === "token_verifier"),
+  );
+  return [
+    ...visible.filter(({ name }) => name === "id"),
+    ...visible.filter(({ name, generated }) => name !== "id" && !generated),
+    ...visible.filter(({ generated }) => generated),
+  ];
+}
+
 export function writableRecordFields(
   collection: RecordFieldCollection,
   creating: boolean,

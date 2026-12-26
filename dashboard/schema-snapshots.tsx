@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { StackwickApiError, type StackwickClient } from "./api";
+import { downloadFile } from "./download-file";
 import { IssueList } from "./schema-fields";
 
 const maxSnapshotBytes = 1024 * 1024;
@@ -67,12 +68,7 @@ export function SchemaSnapshots({
       const blob = new Blob([`${JSON.stringify(snapshot, null, 2)}\n`], {
         type: "application/json",
       });
-      const href = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = href;
-      link.download = "stackwick-schema.json";
-      link.click();
-      window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+      downloadFile(blob, "stackwick-schema.json");
     },
   });
   const apply = useMutation({
