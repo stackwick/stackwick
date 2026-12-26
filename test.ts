@@ -6,6 +6,7 @@
 import { parseArgs } from "node:util";
 import { exportRecordCsv } from "./dashboard/record-csv.ts";
 import {
+  type CreateCollectionInput,
   type Credentials,
   createStackwickClient,
   type FetchLike,
@@ -31,11 +32,12 @@ function describe(error: unknown): string {
   return "Unexpected request failure.";
 }
 
-async function step(name: string, run: () => Promise<void>) {
+async function step<T>(name: string, run: () => Promise<T>): Promise<T> {
   const started = performance.now();
   try {
-    await run();
+    const result = await run();
     console.log(`PASS ${name} (${Math.round(performance.now() - started)} ms)`);
+    return result;
   } catch (error) {
     throw new SmokeFailure(`${name}: ${describe(error)}`);
   }
@@ -374,6 +376,288 @@ async function exerciseSessions(
     (await primary.me(account.collection)).id === account.id,
     "Revocation affected a different session.",
   );
+}
+
+async function clearFixtureRecords(admin: StackwickClient, collection: string) {
+  for (;;) {
+    const { items } = await admin.listRecords(collection, { perPage: 100 });
+    if (!items.length) return;
+    for (const record of items) await admin.deleteRecord(collection, record.id);
+  }
+}
+
+async function exerciseSupportDesk(
+  admin: StackwickClient,
+  createClient: () => StackwickClient,
+) {
+  const prefix = `support_${crypto.randomUUID().slice(0, 8)}`;
+  const accounts = `${prefix}_accounts`;
+  const tickets = `${prefix}_tickets`;
+  const replies = `${prefix}_replies`;
+  const signedIn = `@auth.collection = "${accounts}"`;
+  const agentAccess = `${signedIn} && @auth.role = "agent"`;
+  const ticketAccess = `${signedIn} && (@record.customer = @auth.id || @auth.role = "agent")`;
+  const replyAccess = `${signedIn} && (@record.ticket.customer = @auth.id || @auth.role = "agent")`;
+  const createdCollections: string[] = [];
+  const accountIds: string[] = [];
+
+  try {
+    await step(
+      "Support desk: create collections, relations, and rules",
+      async () => {
+        let { revision } = await admin.listCollections();
+        const definitions: Omit<
+          CreateCollectionInput,
+          "id" | "parentRevision"
+        >[] = [
+          {
+            name: accounts,
+            kind: "auth",
+            fields: [
+              {
+                name: "role",
+                type: "text",
+                required: true,
+                checks: { oneOf: ["customer", "agent"] },
+              },
+            ],
+          },
+          {
+            name: tickets,
+            kind: "base",
+            fields: [
+              {
+                name: "customer",
+                type: "relation",
+                required: true,
+                target: accounts,
+              },
+              { name: "subject", type: "text", required: true },
+              {
+                name: "status",
+                type: "text",
+                required: true,
+                default: "open",
+                checks: { oneOf: ["open", "resolved"] },
+              },
+            ],
+            indexes: [{ name: `${prefix}_tickets_status`, fields: ["status"] }],
+          },
+          {
+            name: replies,
+            kind: "base",
+            fields: [
+              {
+                name: "ticket",
+                type: "relation",
+                required: true,
+                target: tickets,
+                onDelete: "cascade",
+              },
+              {
+                name: "author",
+                type: "relation",
+                required: true,
+                target: accounts,
+              },
+              { name: "body", type: "text", required: true },
+            ],
+          },
+        ];
+        for (const definition of definitions) {
+          const applied = await admin.createCollection({
+            ...definition,
+            id: `create_${definition.name}`,
+            parentRevision: revision,
+          });
+          createdCollections.push(definition.name);
+          revision = applied.revision;
+        }
+        const ticketSchema = await admin.getCollection(tickets);
+        await admin.updateCollection(tickets, {
+          id: `${prefix}_ticket_rules`,
+          parentRevision: ticketSchema.revision,
+          fields: ticketSchema.collection.fields,
+          indexes: ticketSchema.collection.indexes,
+          rules: {
+            list: ticketAccess,
+            view: ticketAccess,
+            create: `${signedIn} && @new.customer = @auth.id && @new.status = "open"`,
+            update: `${agentAccess} && !@new.customer:changed`,
+          },
+        });
+        const replySchema = await admin.getCollection(replies);
+        await admin.updateCollection(replies, {
+          id: `${prefix}_reply_rules`,
+          parentRevision: replySchema.revision,
+          fields: replySchema.collection.fields,
+          indexes: replySchema.collection.indexes,
+          rules: {
+            list: replyAccess,
+            view: replyAccess,
+            create: `${signedIn} && @new.author = @auth.id && (@new.ticket.customer = @auth.id || @auth.role = "agent")`,
+          },
+        });
+      },
+    );
+
+    async function provision(name: string, role: "agent" | "customer") {
+      const login = {
+        email: `${name}.${prefix}@example.test`,
+        password: crypto.randomUUID(),
+      };
+      const { id } = await admin.createRecord(accounts, { ...login, role });
+      accountIds.push(id);
+      const client = createClient();
+      await client.authWithPassword(accounts, login);
+      return { id, client };
+    }
+
+    const { customer, other, agent, firstTicket, reply } = await step(
+      "Support desk: provision accounts, tickets, and replies",
+      async () => {
+        const customer = await provision("mira", "customer");
+        const other = await provision("sam", "customer");
+        const agent = await provision("alex", "agent");
+        const firstTicket = await customer.client.createRecord(tickets, {
+          customer: customer.id,
+          subject: "Invoice was charged twice",
+        });
+        await customer.client.createRecord(tickets, {
+          customer: customer.id,
+          subject: "Update billing address",
+        });
+        await other.client.createRecord(tickets, {
+          customer: other.id,
+          subject: "Cannot download receipt",
+        });
+        const reply = await agent.client.createRecord(replies, {
+          ticket: firstTicket.id,
+          author: agent.id,
+          body: "We found the duplicate charge.",
+        });
+        return { customer, other, agent, firstTicket, reply };
+      },
+    );
+
+    await step(
+      "Support desk: verify permissions and resolve a ticket after a schema update",
+      async () => {
+        await expectApiError(
+          () => other.client.getRecord(tickets, firstTicket.id),
+          404,
+          "record_not_found",
+        );
+        await expectApiError(
+          () => other.client.getRecord(replies, reply.id),
+          404,
+          "record_not_found",
+        );
+        await expectApiError(
+          () =>
+            other.client.createRecord(replies, {
+              ticket: firstTicket.id,
+              author: other.id,
+              body: "Unrelated reply",
+            }),
+          401,
+          "unauthorized",
+        );
+        await expectApiError(
+          () =>
+            customer.client.updateRecord(tickets, firstTicket.id, {
+              status: "resolved",
+            }),
+          404,
+          "record_not_found",
+        );
+        check(
+          (await customer.client.getRecord(replies, reply.id)).body ===
+            "We found the duplicate charge.",
+          "The customer could not read the agent's reply.",
+        );
+
+        const { collection, revision } = await admin.getCollection(tickets);
+        await admin.updateCollection(tickets, {
+          id: `${prefix}_add_resolution`,
+          parentRevision: revision,
+          fields: [...collection.fields, { name: "resolution", type: "text" }],
+          indexes: collection.indexes,
+        });
+        const existing = await customer.client.getRecord(
+          tickets,
+          firstTicket.id,
+        );
+        check(
+          existing.status === "open" && existing.resolution === null,
+          "The schema update changed the existing ticket or backfilled its resolution.",
+        );
+        await agent.client.updateRecord(tickets, firstTicket.id, {
+          status: "resolved",
+          resolution: "Duplicate payment refunded.",
+        });
+        const resolved = await customer.client.getRecord(
+          tickets,
+          firstTicket.id,
+        );
+        check(
+          resolved.status === "resolved" &&
+            resolved.resolution === "Duplicate payment refunded." &&
+            resolved.subject === firstTicket.subject &&
+            resolved.customer === customer.id,
+          "The customer could not see the resolution or the ticket lost existing data.",
+        );
+      },
+    );
+
+    await step("Support desk: verify the ticket report", async () => {
+      const first = await agent.client.listRecords(tickets, { perPage: 2 });
+      const second = await agent.client.listRecords(tickets, {
+        page: 2,
+        perPage: 2,
+      });
+      const allTickets = [...first.items, ...second.items];
+      const open = allTickets.filter(({ status }) => status === "open").length;
+      const resolved = allTickets.filter(
+        ({ status }) => status === "resolved",
+      ).length;
+      const openQueue = await agent.client.listRecords(tickets, {
+        filter: { field: "status", value: "open" },
+      });
+      const customerQueue = await customer.client.listRecords(tickets);
+      check(
+        first.totalItems === 3 &&
+          first.totalPages === 2 &&
+          new Set(allTickets.map(({ id }) => id)).size === 3 &&
+          open === 2 &&
+          resolved === 1 &&
+          openQueue.totalItems === open &&
+          customerQueue.totalItems === 2 &&
+          customerQueue.items.every(
+            (ticket) => ticket.customer === customer.id,
+          ),
+        "The paginated report, open queue, or customer-scoped count is incorrect.",
+      );
+      console.table([
+        { project: "Support desk", tickets: allTickets.length, open, resolved },
+      ]);
+    });
+  } finally {
+    for (const id of accountIds) {
+      await cleanup("Remove support desk account sessions", () =>
+        cleanAccountSessions(admin, accounts, id),
+      );
+    }
+    for (const name of createdCollections.toReversed()) {
+      await cleanup(`Remove support desk records from ${name}`, () =>
+        clearFixtureRecords(admin, name),
+      );
+    }
+    if (createdCollections.length)
+      console.log(
+        `Support desk schemas remain: ${createdCollections.join(", ")}`,
+      );
+  }
 }
 
 async function fixtures(
@@ -1127,16 +1411,9 @@ async function fixtures(
     // Remove only rows in collections created successfully by this run. Delete
     // dependent records before their auth accounts. There is no drop API.
     for (const collection of fixtureCollections.toReversed()) {
-      await cleanup(`Remove fixture records from ${collection}`, async () => {
-        for (;;) {
-          const { items } = await admin.listRecords(collection, {
-            perPage: 100,
-          });
-          if (!items.length) break;
-          for (const record of items)
-            await admin.deleteRecord(collection, record.id);
-        }
-      });
+      await cleanup(`Remove fixture records from ${collection}`, () =>
+        clearFixtureRecords(admin, collection),
+      );
     }
     if (fixtureCollections.length)
       console.log(`Fixture schemas remain: ${fixtureCollections.join(", ")}`);
@@ -1162,6 +1439,8 @@ checks. Admin sign-in, if configured, also checks the catalog and snapshot
 export and then revokes the test session. With --fixtures, use a disposable
 deployment: isolated collections are created, and their rows are cleaned up.
 Stackwick has no drop-collection API, so the empty schemas remain.
+The write suite also builds a support desk from scratch, with customer
+accounts, agent replies, ticket resolution, and a paginated report.
 
 --rows changes the number of matching records in the fixture export (30–500).
 The runner reports per-route/status latency, including p50 and p95, and checks
@@ -1245,7 +1524,8 @@ contents through the same dashboard exporter but does not drive a browser.`);
       },
     );
 
-    if (withFixtures)
+    if (withFixtures) {
+      await exerciseSupportDesk(admin, createClient);
       await fixtures(
         admin,
         anonymous,
@@ -1254,10 +1534,11 @@ contents through the same dashboard exporter but does not drive a browser.`);
         origin,
         Number(rows),
       );
-    else
+    } else {
       console.log(
         "SKIP schema and record writes (use --fixtures on a disposable deployment).",
       );
+    }
   } finally {
     if (admin.getToken())
       await cleanup("Admin logout revokes the test session", () =>

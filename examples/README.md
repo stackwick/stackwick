@@ -35,8 +35,12 @@ bun run test.ts --fixtures --rows=80
 ```
 
 The fixture suite checks schema races and rollback, CRUD and API rules,
-session management, filtering, paginated CSV, and snapshot import. It reports
-counts and aggregate fixture values, plus per-route/status HTTP latency
+session management, filtering, paginated CSV, and snapshot import. It also
+builds a support desk by creating account, ticket, and reply collections.
+Customers open tickets and see only their own conversations. An agent replies
+and resolves a ticket after a schema update, then the runner verifies open and
+resolved totals across multiple pages. The suite reports aggregate fixture
+values and per-route/status HTTP latency
 (min, mean, p50, p95, and max in milliseconds). The HTTP measurements include
 network time through response headers; they do not measure Worker CPU time.
 Use `--rows` to choose between 30 and 500 matching fixture records.
