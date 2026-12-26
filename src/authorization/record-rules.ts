@@ -2,6 +2,7 @@ import { liveAdminSessions } from "../auth/admins";
 import type { RequestSession } from "../auth/request-session";
 import { liveSessionConditionsSql } from "../auth/sessions";
 import { isCatalogTableName } from "../schema/collection-definition";
+import type { RequestReference } from "./api-rule-parser";
 import { decodeStoredRule } from "./rule-storage";
 
 export type RecordOperation = "list" | "view" | "create" | "update" | "delete";
@@ -18,6 +19,49 @@ export interface RecordPolicy {
 
 const allow: CompiledRecordRule = { sql: "1", bindings: [] };
 
+export interface RuleRequest {
+  method: string;
+  query: URLSearchParams;
+}
+
+function requestValue(
+  reference: RequestReference,
+  request: RuleRequest,
+  collection: string,
+  input: { id?: string; body?: unknown },
+): string | number | null | undefined {
+  switch (reference.part) {
+    case "method":
+      return request.method;
+    case "params":
+      return reference.field === "collection" ? collection : (input.id ?? null);
+    case "query": {
+      const values = request.query.getAll(reference.field);
+      // Undefined signals an ambiguous parameter; absence is SQL null.
+      return values.length > 1 ? undefined : (values[0] ?? null);
+    }
+    case "body": {
+      const { body } = input;
+      const submitted =
+        typeof body === "object" &&
+        body !== null &&
+        !Array.isArray(body) &&
+        Object.hasOwn(body, reference.field);
+      if (reference.isset) return Number(submitted);
+      if (!submitted) return null;
+      // The record write validates the submitted values before running the predicate.
+      const value = (body as Record<string, unknown>)[reference.field];
+      if (typeof value === "boolean") return Number(value);
+      if (
+        typeof value === "string" ||
+        (typeof value === "number" && Number.isFinite(value))
+      )
+        return value;
+      return null;
+    }
+  }
+}
+
 export function resolveRecordPolicy(
   session: RequestSession | null,
   target: {
@@ -27,7 +71,9 @@ export function resolveRecordPolicy(
     rule: string | null;
   },
   operation: RecordOperation,
-): RecordPolicy | null {
+  request: RuleRequest,
+  input: { id?: string; body?: unknown } = {},
+): RecordPolicy | "invalid_rule_query" | null {
   const admin = liveAdminPredicate(session);
   if (admin) return { gate: admin, filter: allow };
   // The migrated __admins.create rule guards first-admin setup with empty(__admins).
@@ -41,7 +87,8 @@ export function resolveRecordPolicy(
   if ((target.isSystem && !firstAdminSetup) || target.rule === null)
     return null;
   const rule = decodeStoredRule(target.rule);
-  const bindings = rule.bindings.map((binding) => {
+  const bindings: (string | number | null)[] = [];
+  for (const binding of rule.bindings) {
     if (binding.kind === "literal") {
       const { value } = binding;
       if (
@@ -49,19 +96,33 @@ export function resolveRecordPolicy(
         typeof value === "string" ||
         (typeof value === "number" && Number.isFinite(value))
       )
-        return value;
+        bindings.push(value);
+      continue;
     } else if (binding.kind === "auth") {
       switch (binding.field) {
         case "id":
-          return session?.recordId ?? null;
+          bindings.push(session?.recordId ?? null);
+          continue;
         case "collection":
-          return session?.collectionName ?? null;
+          bindings.push(session?.collectionName ?? null);
+          continue;
         case "is_admin":
-          return 0;
+          bindings.push(0);
+          continue;
       }
+    } else if (binding.kind === "request") {
+      const value = requestValue(
+        binding.reference,
+        request,
+        target.name,
+        input,
+      );
+      if (value === undefined) return "invalid_rule_query";
+      bindings.push(value);
+      continue;
     }
     throw new Error("Unsupported stored API rule binding");
-  });
+  }
   let gate = allow;
   if (session) {
     const { collectionName, recordId, id, isSystem } = session;

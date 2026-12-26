@@ -1,4 +1,5 @@
 import type { Collection, RuleOperation } from "./api";
+import { isCredential, writableRecordFields } from "./record-fields.ts";
 
 export interface RuleSuggestion {
   label: string;
@@ -110,10 +111,77 @@ export function completeRule(
       to,
     );
   }
+  const queryPrefix = openQuote < 0 ? before : before.slice(0, openQuote);
+  if (
+    operation === "list" &&
+    /(?<![a-z0-9_@.])@request\s*\.\s*query\s*\[\s*$/.test(queryPrefix)
+  ) {
+    const partial = openQuote < 0 ? "" : before.slice(openQuote + 1);
+    const suffixLength = after.match(/^[a-zA-Z0-9_]*"?\s*\]?/)?.[0].length ?? 0;
+    return finish(
+      openQuote < 0 ? cursor : openQuote,
+      ["page", "perPage"]
+        .filter((name) => name.startsWith(partial))
+        .map((name) => ({
+          label: `@request.query["${name}"]`,
+          text: `"${name}"]`,
+          detail: "Raw pagination query value",
+        })),
+      cursor + suffixLength,
+    );
+  }
   if (openQuote >= 0) return undefined;
+
+  const write = operation === "create" || operation === "update";
+  const hasId = operation !== "create" && operation !== "list";
+  const requestGroup = code.match(
+    /(?<![a-z0-9_@.])@request\s*\.\s*(params|body)\s*\.\s*([a-z0-9_]*)$/,
+  );
+  if (requestGroup) {
+    const [, group, partial] = requestGroup;
+    const fields: RuleSuggestion[] =
+      group === "params"
+        ? [
+            {
+              label: "@request.params.collection",
+              text: "collection",
+              detail: "Collection name",
+            },
+            ...(hasId
+              ? [
+                  {
+                    label: "@request.params.id",
+                    text: "id",
+                    detail: "Record ID",
+                  },
+                ]
+              : []),
+          ]
+        : write
+          ? writableRecordFields(target, operation === "create")
+              .filter((field) => !isCredential(target, field))
+              .flatMap(({ name, type }) => [
+                {
+                  label: `@request.body.${name}`,
+                  text: name,
+                  detail: `Submitted ${type} value`,
+                },
+                {
+                  label: `@request.body.${name}:isset`,
+                  text: `${name}:isset`,
+                  detail: "Whether the field was submitted",
+                },
+              ])
+          : [];
+    return finish(
+      cursor - partial.length,
+      fields.filter(({ text }) => text.startsWith(partial)),
+    );
+  }
 
   const allowedScopes = [
     { label: "@auth", detail: "The caller" },
+    { label: "@request", detail: "The HTTP request" },
     ...(operation !== "create"
       ? [{ label: "@record", detail: "The stored row" }]
       : []),
@@ -150,6 +218,25 @@ export function completeRule(
   );
   if (reference) {
     const [, scope, partial] = reference;
+    if (scope === "@request") {
+      return finish(
+        cursor - partial.length,
+        [
+          { text: "method", detail: "HTTP method" },
+          { text: "params.", detail: "Route parameters" },
+          { text: "query[", detail: "Read a query parameter by name" },
+          ...(write
+            ? [{ text: "body.", detail: "Submitted writable fields" }]
+            : []),
+        ]
+          .filter(({ text }) => text.startsWith(partial))
+          .map(({ text, detail }) => ({
+            text,
+            detail,
+            label: `@request.${text}`,
+          })),
+      );
+    }
     if (scope === "@auth")
       return finish(
         cursor - partial.length,

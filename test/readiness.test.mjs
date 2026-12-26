@@ -490,6 +490,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
   const alice = await setupUser("alice");
   const bob = await setupUser("bob");
   const rule = '@auth.collection = "users" && @record.owner_id = @auth.id';
+  const listRule = `${rule} && @request.method = "GET" && @request.params.collection = "notes" && (@request.query["note"] is null || @request.query["note"] = @record.id)`;
   const save = (id, parentRevision, rules) =>
     request("PATCH", "/notes", token, {
       id,
@@ -514,12 +515,12 @@ test("saved rules scope record operations and pagination totals to the owner", a
     ["rules.list", "rules.view"],
   );
   assert.equal(
-    (await save("owner-rules", "notes", { list: rule, view: rule })).status,
+    (await save("owner-rules", "notes", { list: listRule, view: rule })).status,
     200,
   );
   const catalog = await request("GET", "/notes", token);
   assert.deepEqual((await catalog.json()).collection.rules, {
-    list: rule,
+    list: listRule,
     view: rule,
   });
   for (const [owner, other] of [
@@ -548,6 +549,20 @@ test("saved rules scope record operations and pagination totals to the owner", a
     (await (await request("GET", "/notes/records", token)).json()).totalItems,
     2,
   );
+  const filtered = await request(
+    "GET",
+    `/notes/records?note=${bob.note}`,
+    alice.token,
+  );
+  assert.equal(filtered.status, 200);
+  assert.equal((await filtered.json()).totalItems, 0);
+  const duplicate = await request(
+    "GET",
+    "/notes/records?note=a&note=b",
+    alice.token,
+  );
+  assert.equal(duplicate.status, 400);
+  await assertError(duplicate, "invalid_rule_query");
   assert.equal(
     (
       await save("invalid-rule", "owner-rules", {
@@ -574,7 +589,8 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal(
     (
       await save("allow-owner-create", "clear-list", {
-        create: '@auth.collection = "users" && @new.owner_id = @auth.id',
+        create:
+          '@auth.collection = "users" && @new.owner_id = @auth.id && !@request.body.title:isset',
       })
     ).status,
     200,
@@ -582,6 +598,15 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal((await create(alice.token, bob.id)).status, 401);
   assert.equal((await create(null, alice.id)).status, 401);
   assert.equal((await create(alice.token, alice.id)).status, 201);
+  assert.equal(
+    (
+      await request("POST", "/notes/records", alice.token, {
+        owner_id: alice.id,
+        title: null,
+      })
+    ).status,
+    401,
+  );
   assert.equal((await create(token, bob.id)).status, 201);
   assert.equal(
     (await (await request("GET", "/notes/records", token)).json()).totalItems,
@@ -599,7 +624,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal(
     (
       await save("allow-owner-writes", "clear-create", {
-        update: `${rule} && @new.owner_id = @record.owner_id && @new.title != "blocked"`,
+        update: `${rule} && @request.params.id = @record.id && !@request.body.owner_id:isset && @request.body.title != "blocked"`,
         delete: rule,
       })
     ).status,
@@ -610,6 +635,7 @@ test("saved rules scope record operations and pagination totals to the owner", a
   assert.equal((await edited.json()).title, "edited");
   for (const changes of [
     { owner_id: bob.id },
+    { owner_id: alice.id, title: "same owner explicitly submitted" },
     { title: null },
     { title: "blocked" },
   ]) {

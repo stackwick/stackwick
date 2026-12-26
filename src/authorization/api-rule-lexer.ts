@@ -32,7 +32,7 @@ export function lexApiRule(source: string): RuleToken[] {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: JSON forbids raw control characters in strings.
   const strings = /"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
   const numbers = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
-  const symbols = /&&|\|\||!=|<=|>=|[!=<>().,@]/y;
+  const symbols = /&&|\|\||!=|<=|>=|[!=<>().,@:[\]]/y;
   let offset = 0;
   while (offset < source.length) {
     const char = source.charAt(offset);

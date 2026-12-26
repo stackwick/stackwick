@@ -1,9 +1,15 @@
 import { ApiRuleError, apiRuleLimits, lexApiRule } from "./api-rule-lexer.ts";
 
 export type Comparison = "=" | "!=" | "<" | "<=" | ">" | ">=";
+export type RequestReference =
+  | { part: "method" }
+  | { part: "params" | "query"; field: string }
+  | { part: "body"; field: string; isset: boolean };
+
 type RuleNode =
   | { kind: "literal"; value: string | number | boolean | null }
   | { kind: "reference"; scope: string; field: string }
+  | { kind: "request"; reference: RequestReference }
   | { kind: "not"; operand: RuleExpression }
   | { kind: "null_test"; operand: RuleExpression; negated: boolean }
   | {
@@ -44,6 +50,43 @@ export function parseApiRule(source: string): RuleExpression {
     return token.value;
   }
 
+  function requestReference(): RequestReference {
+    const part = word();
+    switch (part) {
+      case "method":
+        return { part };
+      case "params":
+        expect("symbol", ".");
+        return { part, field: word() };
+      case "body": {
+        expect("symbol", ".");
+        const field = word();
+        const isset = !!accept("symbol", ":");
+        if (isset) expect("word", "isset");
+        return { part, field, isset };
+      }
+      case "query": {
+        expect("symbol", "[");
+        const key = peek();
+        if (key.kind !== "string")
+          throw new ApiRuleError(
+            "parse",
+            key.offset,
+            "Expected a quoted query parameter name",
+          );
+        index++;
+        expect("symbol", "]");
+        return { part, field: key.value };
+      }
+      default:
+        throw new ApiRuleError(
+          "parse",
+          tokens[index - 1].offset,
+          `Unknown request field '${part}'`,
+        );
+    }
+  }
+
   function primary(depth: number): RuleExpression {
     const token = peek();
     const { offset } = token;
@@ -59,6 +102,8 @@ export function parseApiRule(source: string): RuleExpression {
     if (accept("symbol", "@")) {
       const scope = `@${word()}`;
       expect("symbol", ".");
+      if (scope === "@request")
+        return { kind: "request", reference: requestReference(), offset };
       return { kind: "reference", scope, field: word(), offset };
     }
     const name = word();

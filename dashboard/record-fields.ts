@@ -1,7 +1,9 @@
 import type { Collection, CollectionField } from "./api";
 
+type RecordFieldCollection = Pick<Collection, "name" | "kind" | "fields">;
+
 export function writableRecordFields(
-  collection: Collection,
+  collection: RecordFieldCollection,
   creating: boolean,
 ) {
   const session = collection.name === "__sessions";
@@ -19,7 +21,10 @@ export function writableRecordFields(
   );
 }
 
-export function isCredential(collection: Collection, field: CollectionField) {
+export function isCredential(
+  collection: Pick<Collection, "kind">,
+  field: CollectionField,
+) {
   return (
     collection.kind === "auth" &&
     (field.name === "email" || field.name === "password")

@@ -5,7 +5,11 @@ import {
   isPrivateAuthField,
 } from "../schema/collection-definition.ts";
 import { ApiRuleError, apiRuleLimits } from "./api-rule-lexer.ts";
-import { parseApiRule, type RuleExpression } from "./api-rule-parser.ts";
+import {
+  parseApiRule,
+  type RequestReference,
+  type RuleExpression,
+} from "./api-rule-parser.ts";
 import type { RecordOperation } from "./record-rules";
 
 type Scalar = FieldDefinition["type"] | "null";
@@ -16,7 +20,8 @@ type CatalogEntry = Pick<CollectionDefinition, "name" | "kind"> & {
 type AuthField = "id" | "collection" | "is_admin";
 type Binding =
   | { kind: "literal"; value: string | number | null }
-  | { kind: "auth"; field: AuthField };
+  | { kind: "auth"; field: AuthField }
+  | { kind: "request"; reference: RequestReference };
 type Dependency =
   | { collection: string }
   | { collection: string; field: string; visible: boolean };
@@ -68,13 +73,12 @@ export function compileApiRule(
     return "?";
   }
 
-  function fieldReference(
+  function fieldType(
     entry: CatalogEntry,
     field: string,
-    alias: string,
     visible: boolean,
     offset: number,
-  ): SqlExpression {
+  ): Scalar {
     const definition = entry.fields.find(({ name }) => name === field);
     const type =
       field === "id" ||
@@ -100,7 +104,58 @@ export function compileApiRule(
       visible:
         visible || !!(previous && "visible" in previous && previous.visible),
     });
-    return { type, sql: `"${alias}"."${field}"` };
+    return type;
+  }
+
+  function fieldReference(
+    entry: CatalogEntry,
+    field: string,
+    alias: string,
+    visible: boolean,
+    offset: number,
+  ): SqlExpression {
+    return {
+      type: fieldType(entry, field, visible, offset),
+      sql: `"${alias}"."${field}"`,
+    };
+  }
+
+  function requestType(reference: RequestReference, offset: number): Scalar {
+    if (reference.part === "params") {
+      if (
+        reference.field !== "collection" &&
+        !(
+          reference.field === "id" &&
+          (operation === "view" ||
+            operation === "update" ||
+            operation === "delete")
+        )
+      ) {
+        reject(
+          offset,
+          `Request parameter '${reference.field}' is not available here`,
+        );
+      }
+    }
+    if (reference.part !== "body") return "text";
+    if (operation !== "create" && operation !== "update")
+      reject(offset, "Request body is only available for create and update");
+    const { field, isset } = reference;
+    const definition = target.fields.find(({ name }) => name === field);
+    if (
+      !definition ||
+      definition.generated ||
+      field === "id" ||
+      (target.name === "__sessions" &&
+        (field === "token_verifier" ||
+          field === "created_at" ||
+          (operation === "update" &&
+            (field === "collection_name" || field === "record_id"))))
+    ) {
+      reject(offset, `Field '${field}' is not writable`);
+    }
+    const type = fieldType(target, field, false, offset);
+    return isset ? "boolean" : type;
   }
 
   type SqlExpression = { type: Scalar; sql: string };
@@ -159,6 +214,14 @@ export function compileApiRule(
         }
         return reject(offset, `Scope '${scope}' is not available here`);
       }
+      case "request":
+        return {
+          type: requestType(node.reference, node.offset),
+          sql: bind(
+            { kind: "request", reference: node.reference },
+            node.offset,
+          ),
+        };
       case "not":
         return {
           type: "boolean",

@@ -79,7 +79,9 @@ export function RuleSourceInput({
     }
     setCursor(next);
     setActive(-1);
-    setDismissed(!suggestion.text.endsWith("."));
+    setDismissed(
+      !suggestion.text.endsWith(".") && !suggestion.text.endsWith("["),
+    );
   }
 
   function navigate(event: KeyboardEvent<HTMLTextAreaElement>) {

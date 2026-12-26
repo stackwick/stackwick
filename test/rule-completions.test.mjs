@@ -41,6 +41,37 @@ function labels(source, operation) {
   return atCaret(source, operation).result?.items.map(({ label }) => label);
 }
 
+test("request completions suggest only available parameters and writable body fields", () => {
+  assert.deepEqual(labels("@req|", "list"), ["@request."]);
+  assert.deepEqual(labels("@request.|", "list"), [
+    "@request.method",
+    "@request.params.",
+    "@request.query[",
+  ]);
+  assert.deepEqual(labels("@request.params.|", "create"), [
+    "@request.params.collection",
+  ]);
+  assert.deepEqual(labels("@request.params.|", "view"), [
+    "@request.params.collection",
+    "@request.params.id",
+  ]);
+  assert.deepEqual(labels('@request.query["per|', "list"), [
+    '@request.query["perPage"]',
+  ]);
+  assert.deepEqual(labels("@request.body.t|", "update"), [
+    "@request.body.title",
+    "@request.body.title:isset",
+  ]);
+  assert.equal(labels("@request.body.|", "list"), undefined);
+  const auth = completeRule("@request.body.", 14, "update", members, catalog);
+  assert.ok(auth.items.some(({ label }) => label === "@request.body.name"));
+  assert.ok(
+    auth.items.every(
+      ({ label }) => !label.includes("email") && !label.includes(".id"),
+    ),
+  );
+});
+
 test("rule completion follows operation and lookup visibility", () => {
   assert.deepEqual(labels("@auth.|"), [
     "@auth.id",

@@ -7,6 +7,10 @@ const errors = {
   invalid_collection: [400, "Check the collection definition."],
   invalid_snapshot: [400, "Send a complete version 1 schema snapshot."],
   invalid_rule: [400, "Check the API rule expression."],
+  invalid_rule_query: [
+    400,
+    "Send only one value per query parameter used by the API rule.",
+  ],
   invalid_record: [400, "Check the record fields."],
   invalid_credentials: [400, "Check the account credentials."],
   invalid_pagination: [

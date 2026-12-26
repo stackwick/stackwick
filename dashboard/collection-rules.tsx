@@ -64,9 +64,10 @@ export function CollectionRulesEditor({
       </p>
       {onChange && (
         <p className="field-help">
-          Type <code>@auth.</code>, <code>@record.</code>, or{" "}
-          <code>exists(</code> for suggestions. Use ↑ or ↓ to select an option
-          and Enter to insert it. Rules take effect when you save changes.
+          Type <code>@auth.</code>, <code>@request.</code>,{" "}
+          <code>@record.</code>, or <code>exists(</code> for suggestions. Use ↑
+          or ↓ to select an option and Enter to insert it. Rules take effect
+          when you save changes.
         </p>
       )}
       {ruleOperations.map((operation) => {

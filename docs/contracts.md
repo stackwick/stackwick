@@ -26,7 +26,7 @@ Record field checks use detail codes `required`, `invalid_type`, `not_allowed`, 
 
 | HTTP status | Error codes |
 | --- | --- |
-| `400` | `invalid_json`, `invalid_collection`, `invalid_snapshot`, `invalid_rule`, `invalid_record`, `invalid_credentials`, `invalid_pagination` |
+| `400` | `invalid_json`, `invalid_collection`, `invalid_snapshot`, `invalid_rule`, `invalid_rule_query`, `invalid_record`, `invalid_credentials`, `invalid_pagination` |
 | `401` | `unauthorized`, `invalid_credentials` |
 | `404` | `not_found`, `collection_not_found`, `record_not_found` |
 | `409` | `create_conflict`, `update_conflict`, `schema_conflict`, `last_admin`, `relation_conflict` |

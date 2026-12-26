@@ -82,6 +82,51 @@ test("lexes JSON literals with offsets and parses documented precedence", () => 
   assert.equal(root.right.right.operand.operator, "=");
 });
 
+test("request references are typed, operation-scoped, and bound as data", () => {
+  const rule = compileApiRule(
+    '@request.body.project_id:isset && @request.body.project_id = @request.query["perPage"]',
+    { ...context, operation: "update" },
+  );
+  assert.deepEqual(rule.bindings, [
+    {
+      kind: "request",
+      reference: { part: "body", field: "project_id", isset: true },
+    },
+    {
+      kind: "request",
+      reference: { part: "body", field: "project_id", isset: false },
+    },
+    { kind: "request", reference: { part: "query", field: "perPage" } },
+  ]);
+  assert.deepEqual(rule.dependencies, [
+    { collection: "notes", field: "project_id", visible: false },
+  ]);
+  assert.doesNotMatch(rule.sql, /perPage/);
+  assert.throws(
+    () => compileApiRule('@request.params.id = "a"', context),
+    /not available/,
+  );
+  assert.throws(
+    () => compileApiRule("@request.body.project_id:isset", context),
+    /only available for create and update/,
+  );
+  const auth = collection("users", [field("password", "text", true)], "auth");
+  const update = { collection: "users", operation: "update", catalog: [auth] };
+  assert.throws(
+    () => compileApiRule("@request.body.password:isset", update),
+    /private field/,
+  );
+  assert.throws(
+    () => compileApiRule("@request.body.id:isset", update),
+    /not writable/,
+  );
+  assert.throws(
+    () =>
+      compileApiRule('@request.headers["Authorization"] is not null', context),
+    /Unknown request field/,
+  );
+});
+
 test("compiled predicates preserve SQL null logic, numeric types and case-sensitive text", (t) => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());

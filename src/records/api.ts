@@ -7,6 +7,7 @@ import type { RequestSession } from "../auth/request-session";
 import { createSessionRecord } from "../auth/sessions";
 import {
   liveAdminPredicate,
+  type RuleRequest,
   resolveRecordPolicy,
 } from "../authorization/record-rules";
 import { readRecordCollectionWithRule } from "../collections/catalog";
@@ -32,6 +33,7 @@ export interface CollectionRequestContext {
   db: CollectionSchemaDatabase;
   session: RequestSession | null;
   passwordPepper: string | undefined;
+  ruleRequest: RuleRequest;
 }
 
 export type RecordApiError =
@@ -40,6 +42,7 @@ export type RecordApiError =
   | "invalid_record"
   | "invalid_credentials"
   | "invalid_pagination"
+  | "invalid_rule_query"
   | "create_conflict"
   | "update_conflict"
   | "schema_conflict"
@@ -76,7 +79,14 @@ export async function createCollectionRecord(
     "create",
   );
   if (!target) return failure(missingCollection(request.session));
-  const policy = resolveRecordPolicy(request.session, target, "create");
+  const policy = resolveRecordPolicy(
+    request.session,
+    target,
+    "create",
+    request.ruleRequest,
+    { body },
+  );
+  if (policy === "invalid_rule_query") return failure(policy);
   if (!policy) return failure("unauthorized");
   const { gate, filter } = policy;
   const rule = {
@@ -133,7 +143,13 @@ export async function listCollectionRecords(
     "list",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target, "list");
+  const rule = resolveRecordPolicy(
+    request.session,
+    target,
+    "list",
+    request.ruleRequest,
+  );
+  if (rule === "invalid_rule_query") return failure(rule);
   if (!rule) return failure("unauthorized");
 
   const result = await readCollectionRecords(request.db, target, page, rule);
@@ -153,7 +169,14 @@ export async function viewCollectionRecord(
     "view",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target, "view");
+  const rule = resolveRecordPolicy(
+    request.session,
+    target,
+    "view",
+    request.ruleRequest,
+    { id },
+  );
+  if (rule === "invalid_rule_query") return failure(rule);
   if (!rule) return failure("unauthorized");
 
   const result = await readCollectionRecord(request.db, target, id, rule);
@@ -175,7 +198,14 @@ export async function updateCollectionRecord(
     "update",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target, "update");
+  const rule = resolveRecordPolicy(
+    request.session,
+    target,
+    "update",
+    request.ruleRequest,
+    { id, body },
+  );
+  if (rule === "invalid_rule_query") return failure(rule);
   if (!rule) return failure("unauthorized");
 
   let result: UpdateRecordResult;
@@ -248,7 +278,14 @@ export async function deleteCollectionRecord(
     "delete",
   );
   if (!target) return failure(missingCollection(request.session));
-  const rule = resolveRecordPolicy(request.session, target, "delete");
+  const rule = resolveRecordPolicy(
+    request.session,
+    target,
+    "delete",
+    request.ruleRequest,
+    { id },
+  );
+  if (rule === "invalid_rule_query") return failure(rule);
   if (!rule) return failure("unauthorized");
 
   const result: DeleteRecordResult = await deleteRecord(

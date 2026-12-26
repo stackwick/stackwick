@@ -31,6 +31,19 @@ Comparisons involving a null value produce unknown. Boolean operators use SQL's 
 | `@record.field` | Stored row before any mutation | List, view, update, delete |
 | `@new.field` | Validated candidate row, including retained values on a partial update | Create, update |
 
+### Request context
+
+| Reference | Value | Operations |
+| --- | --- | --- |
+| `@request.method` | HTTP method, such as `"GET"` or `"PATCH"` | All |
+| `@request.params.collection` | Collection name from the route | All |
+| `@request.params.id` | Record ID from the route | View, update, delete |
+| `@request.body.field` | Submitted value of a writable field, typed from the schema. Omitted fields and explicit `null` both read as `null`. | Create, update |
+| `@request.body.field:isset` | `true` if the field was submitted, including as `null` | Create, update |
+| `@request.query["key"]` | Decoded text value, or `null` if absent. No conversion or defaults. | All |
+
+`@request.body` represents the submitted fields, while `@new` includes defaults and retained values. For example, `!@request.body.author:isset` rejects requests that submit `author`, even if the value is unchanged. Read-only and generated fields, credentials, headers, cookies, and IP addresses are outside the request scope. When an evaluated rule references a query key with multiple values, the request returns `400` (`invalid_rule_query`). Request values are caller-controlled; use `@auth` for identity and authorization.
+
 Private credentials and session storage are never available as rule fields. The compiler rejects unknown names and scopes unavailable for the operation. For example, an update rule can check both the current owner and whether the update would change ownership:
 
 ```text
@@ -70,7 +83,7 @@ The standalone compiler is `compileApiRule(source, context)` in `src/authorizati
 3. Emit a parameterized SQL predicate, an ordered binding plan for literals and runtime values, and collection and field dependencies. SQL identifiers come from validated catalog metadata. The compiler controls the SQL structure.
 4. Store source, compiler version, and the generated predicate and binding plan per operation in the collection catalog. Commit rules and schema changes under the same revision. A save that invalidates a rule dependency must update the affected rule in the same save or fail.
 
-The generated predicate uses the query aliases `rule_record` and `rule_new` for stored and candidate rows when referenced. The caller supplies these row scopes and binds auth slots using the live caller, not request body data. Bindings and dependencies are emitted in traversal order; repeated dependencies are recorded once.
+The generated predicate uses the query aliases `rule_record` and `rule_new` for stored and candidate rows when referenced. Auth and request values are separate SQL bindings. Auth bindings use the live caller; request body bindings use submitted fields on a validated write. Bindings and dependencies are emitted in traversal order; repeated dependencies are recorded once.
 
 ### D1 storage
 

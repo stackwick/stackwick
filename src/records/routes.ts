@@ -45,6 +45,10 @@ recordRoutes.use("*", async (context, next) => {
       db: context.env.DB,
       session,
       passwordPepper: context.env.PASSWORD_PEPPER,
+      ruleRequest: {
+        method: context.req.raw.method,
+        query: new URL(context.req.url).searchParams,
+      },
     });
   } catch {
     context.set("recordRequest", null);
