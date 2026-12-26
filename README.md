@@ -65,6 +65,7 @@ To sign out, send `POST /api/collections/__admins/auth/logout` with the current 
 - [Collection, auth, and migration contracts](docs/contracts.md)
 - [API rules compiler specification](docs/api-rules.md)
 - [Dashboard design direction](docs/dashboard-design.md)
+- [v0.3.0 release candidate notes](docs/v0.3.md)
 - [v0.2 release notes](docs/v0.2.md)
 - [Contributing and verification](CONTRIBUTING.md)
 - [Instructions for coding agents](AGENTS.md)
