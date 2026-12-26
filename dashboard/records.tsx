@@ -41,7 +41,13 @@ export function Records({
       !hidden &&
       !(collection.name === "__sessions" && name === "token_verifier"),
   );
+  const recordFields = [
+    ...visible.filter(({ name }) => name === "id"),
+    ...visible.filter(({ name, generated }) => name !== "id" && !generated),
+    ...visible.filter(({ generated }) => generated),
+  ];
   const data = result.data;
+  const pageOffset = data ? (data.page - 1) * data.perPage : 0;
   const availablePage =
     data && !result.isPlaceholderData ? Math.max(1, data.totalPages) : page;
   useEffect(() => {
@@ -51,10 +57,19 @@ export function Records({
   return (
     <>
       <div className="collection-toolbar">
-        <h1>
-          <span>Collections / </span>
-          {collection.name}
-        </h1>
+        <div className="collection-title">
+          <p className="workspace-eyebrow">Records</p>
+          <div>
+            <h1>{collection.name}</h1>
+            <span className="badge">
+              {collection.isSystem
+                ? "System"
+                : collection.kind === "auth"
+                  ? "Auth"
+                  : "Base"}
+            </span>
+          </div>
+        </div>
         <div className="toolbar-actions">
           <button type="button" onClick={onSettings}>
             Collection settings
@@ -69,13 +84,15 @@ export function Records({
           >
             Refresh
           </button>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => setCreating(true)}
-          >
-            New record
-          </button>
+          {(data?.totalItems !== 0 || result.isError) && (
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setCreating(true)}
+            >
+              New record
+            </button>
+          )}
         </div>
       </div>
       {result.isPending && (
@@ -88,29 +105,53 @@ export function Records({
           {result.error.message}
         </p>
       )}
-      <div className="table-scroll">
-        {data?.items.length ? (
+      {data?.items.length ? (
+        <section
+          className="table-scroll"
+          aria-label="Record table"
+          // biome-ignore lint/a11y/noNoninteractiveTabindex: Keyboard users need to scroll the table even when a column has no controls.
+          tabIndex={0}
+        >
           <table
             aria-label={`${collection.name} records`}
             aria-busy={result.isPlaceholderData}
           >
             <thead>
               <tr>
-                {visible.map(({ name, type }) => (
+                <th scope="col" className="record-open-cell">
+                  Open
+                </th>
+                {recordFields.map(({ name, type }) => (
                   <th key={name} scope="col" title={type}>
                     {name}
                   </th>
                 ))}
-                <th scope="col">Inspect</th>
               </tr>
             </thead>
             <tbody>
               {data.items.map((item) => (
                 <tr key={item.id}>
-                  {visible.map(({ name }) => (
-                    <td key={name}>
+                  <td className="record-open-cell">
+                    <button
+                      type="button"
+                      className="inspect"
+                      aria-label={`Inspect record ${item.id}`}
+                      title="Inspect record"
+                      disabled={result.isPlaceholderData}
+                      onClick={() => setRecord(item)}
+                    >
+                      →
+                    </button>
+                  </td>
+                  {recordFields.map(({ name, type }) => (
+                    <td
+                      key={name}
+                      className={
+                        type === "timestamp" ? "record-timestamp" : undefined
+                      }
+                    >
                       {name === "id" ? (
-                        <CopyId id={item.id} />
+                        <CopyId id={item.id} compact />
                       ) : (
                         <Value
                           value={
@@ -120,34 +161,45 @@ export function Records({
                       )}
                     </td>
                   ))}
-                  <td>
-                    <button
-                      type="button"
-                      className="inspect"
-                      aria-label={`Inspect record ${item.id}`}
-                      disabled={result.isPlaceholderData}
-                      onClick={() => setRecord(item)}
-                    >
-                      →
-                    </button>
-                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </section>
+      ) : (
+        data &&
+        !result.isError &&
+        (data.totalItems ? (
+          <p className="notice">No records on this page.</p>
         ) : (
-          data && (
-            <p className="notice">
-              {data.totalItems
-                ? "No records on this page."
-                : "No records in this collection yet."}
+          <section className="workspace-empty">
+            <h2>No records yet</h2>
+            <p>
+              Create a record here or use the API to send data to this
+              collection.
             </p>
-          )
-        )}
-      </div>
-      {data && (
+            <div className="toolbar-actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => setCreating(true)}
+              >
+                Create first record
+              </button>
+              <button type="button" onClick={() => setShowRequests(true)}>
+                View API examples
+              </button>
+            </div>
+          </section>
+        ))
+      )}
+      {!!data?.totalItems && (
         <footer className="pagination">
-          <span>Total: {data.totalItems}</span>
+          <span>
+            {data.items.length
+              ? `${pageOffset + 1}–${pageOffset + data.items.length} of ${data.totalItems}`
+              : `${data.totalItems} records`}
+          </span>
           <nav aria-label="Record pages">
             <button
               type="button"
@@ -158,9 +210,7 @@ export function Records({
               ‹
             </button>
             <span aria-live="polite">
-              {data.totalPages
-                ? `Page ${data.page} of ${data.totalPages}`
-                : "No pages"}
+              Page {data.page} of {data.totalPages}
             </span>
             <button
               type="button"
@@ -404,8 +454,10 @@ function Value({ value }: { value: RecordValue | undefined }) {
   return <span className="value">{value}</span>;
 }
 
-function CopyId({ id }: { id: string }) {
+function CopyId({ id, compact = false }: { id: string; compact?: boolean }) {
   const [status, setStatus] = useState("");
+  const label =
+    compact && id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
   async function copy() {
     try {
       await navigator.clipboard.writeText(id);
@@ -421,9 +473,10 @@ function CopyId({ id }: { id: string }) {
         type="button"
         className="id-button"
         aria-label={`Copy ID ${id}`}
+        title={compact ? id : undefined}
         onClick={copy}
       >
-        <span aria-hidden="true">⧉</span> <code>{id}</code>
+        <span aria-hidden="true">⧉</span> <code>{label}</code>
       </button>
       <small role="status">{status}</small>
     </span>

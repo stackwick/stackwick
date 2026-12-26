@@ -6,7 +6,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   adminCollection,
   type Collection,
@@ -76,6 +76,9 @@ function Workspace({
 }) {
   const [selected, setSelected] = useState("");
   const [search, setSearch] = useState("");
+  const [showCollections, setShowCollections] = useState(false);
+  const collectionToggle = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
   const [settings, setSettings] = useState<{
@@ -89,10 +92,9 @@ function Workspace({
     queryFn: ({ signal }) => api.listCollections({ signal }),
   });
   const collections = catalog.data?.collections ?? [];
+  const firstApplication = collections.find(({ isSystem }) => !isSystem);
   const current =
-    collections.find(({ name }) => name === selected) ??
-    collections.find(({ isSystem }) => !isSystem) ??
-    collections[0];
+    collections.find(({ name }) => name === selected) ?? firstApplication;
   const currentName = current?.name;
   useEffect(() => {
     if (!selected && currentName) setSelected(currentName);
@@ -102,6 +104,15 @@ function Workspace({
   );
   const application = matching.filter(({ isSystem }) => !isSystem);
   const system = matching.filter(({ isSystem }) => isSystem);
+
+  function openNewCollection() {
+    if (catalog.data)
+      setSettings({ collection: null, revision: catalog.data.revision });
+  }
+
+  function openSnapshots() {
+    if (catalog.data) setSnapshotRevision(catalog.data.revision);
+  }
 
   async function signOut() {
     setSigningOut(true);
@@ -129,7 +140,11 @@ function Workspace({
           type="button"
           className="collection-link"
           aria-current={current?.name === collection.name ? "true" : undefined}
-          onClick={() => setSelected(collection.name)}
+          onClick={() => {
+            setSelected(collection.name);
+            setShowCollections(false);
+            collectionToggle.current?.focus();
+          }}
         >
           {collection.name}
         </button>
@@ -138,11 +153,26 @@ function Workspace({
   }
 
   return (
-    <>
+    <div className="dashboard-shell">
       <header className="topbar">
         <strong>Stackwick</strong>
         <span className="section-name">Collections</span>
-        <button type="button" disabled={signingOut} onClick={signOut}>
+        <button
+          type="button"
+          ref={collectionToggle}
+          className="collection-toggle"
+          aria-expanded={showCollections}
+          aria-controls="collection-sidebar"
+          onClick={() => setShowCollections((shown) => !shown)}
+        >
+          Collections
+        </button>
+        <button
+          className="sign-out"
+          type="button"
+          disabled={signingOut}
+          onClick={signOut}
+        >
           {signingOut ? "Signing out…" : "Sign out"}
         </button>
       </header>
@@ -152,32 +182,52 @@ function Workspace({
         </p>
       )}
       <div className="workspace">
-        <aside className="sidebar" aria-label="Collections">
-          <input
-            aria-label="Search collections"
-            placeholder="Search collections…"
-            type="search"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <nav aria-label="Collection list">
-            <div className="sidebar-heading">
-              <h2>Collections</h2>
+        <aside
+          id="collection-sidebar"
+          className={`sidebar${showCollections ? " sidebar-open" : ""}`}
+          aria-label="Collections"
+        >
+          <div className="sidebar-heading">
+            <h2>Collections</h2>
+            <button
+              type="button"
+              aria-label="Refresh collections"
+              disabled={catalog.isFetching}
+              onClick={() => catalog.refetch()}
+            >
+              ↻
+            </button>
+          </div>
+          <div className="collection-search">
+            <input
+              ref={searchInput}
+              aria-label="Search collections"
+              placeholder="Search collections…"
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            {search && (
               <button
                 type="button"
-                aria-label="Refresh collections"
-                disabled={catalog.isFetching}
-                onClick={() => catalog.refetch()}
+                aria-label="Clear search"
+                onClick={() => {
+                  setSearch("");
+                  searchInput.current?.focus();
+                }}
               >
-                ↻
+                ×
               </button>
-            </div>
+            )}
+          </div>
+          <nav aria-label="Collection list">
             <ul>{application.map(collectionItem)}</ul>
             {system.length > 0 && (
               <details
                 open={
                   Boolean(search.trim()) ||
-                  !collections.some(({ isSystem }) => !isSystem)
+                  current?.isSystem ||
+                  !firstApplication
                 }
               >
                 <summary>System</summary>
@@ -185,31 +235,26 @@ function Workspace({
               </details>
             )}
             {catalog.data && matching.length === 0 && (
-              <p>No matching collections.</p>
+              <p role="status">No matching collections.</p>
             )}
           </nav>
           {catalog.data && (
-            <>
+            <div className="sidebar-actions">
               <button
                 type="button"
                 className="new-collection"
-                onClick={() =>
-                  setSettings({
-                    collection: null,
-                    revision: catalog.data.revision,
-                  })
-                }
+                onClick={openNewCollection}
               >
                 New collection
               </button>
               <button
                 type="button"
                 className="new-collection"
-                onClick={() => setSnapshotRevision(catalog.data.revision)}
+                onClick={openSnapshots}
               >
                 Schema snapshots
               </button>
-            </>
+            </div>
           )}
         </aside>
         <main className="collection-main">
@@ -225,6 +270,28 @@ function Workspace({
                 Retry
               </button>
             </div>
+          )}
+          {catalog.data && !current && (
+            <section className="workspace-empty workspace-welcome">
+              <p className="workspace-eyebrow">Get started</p>
+              <h1>Create your first collection</h1>
+              <p>
+                Collections define the data your app stores. Create a base
+                collection for records or an auth collection for user accounts.
+              </p>
+              <div className="toolbar-actions">
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={openNewCollection}
+                >
+                  Create first collection
+                </button>
+                <button type="button" onClick={openSnapshots}>
+                  Import a snapshot
+                </button>
+              </div>
+            </section>
           )}
           {current && (
             <Records
@@ -282,6 +349,6 @@ function Workspace({
           onCatalogChanged={refreshSchema}
         />
       )}
-    </>
+    </div>
   );
 }
