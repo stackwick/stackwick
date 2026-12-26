@@ -77,6 +77,35 @@ test("caller fields query only the named auth collection and hide private fields
     assert.throws(() => compileApiRule(source, caller), { phase: "compile" });
 });
 
+test("unqualified caller fields require one visible field type across auth collections", () => {
+  const users = collection("users", [field("role", "text")], "auth");
+  const staff = collection("staff", [field("role", "text")], "auth");
+  const caller = { ...context, catalog: [...context.catalog, users, staff] };
+  const compiled = compileApiRule('@auth.role = "editor"', caller);
+  assert.deepEqual(compiled.bindings, [
+    { kind: "caller_field", field: "role", type: "text" },
+    { kind: "literal", value: "editor" },
+  ]);
+  assert.deepEqual(compiled.dependencies, [
+    { collection: "users", field: "role", visible: true },
+    { collection: "staff", field: "role", visible: true },
+  ]);
+  for (const name of ["email", "password", "password_verifier", "not_a_field"])
+    assert.throws(
+      () => compileApiRule(`@auth.${name} is null`, caller),
+      /Unknown auth field/,
+    );
+  const mismatched = collection("partners", [field("role", "integer")], "auth");
+  assert.throws(
+    () =>
+      compileApiRule("@auth.role is null", {
+        ...caller,
+        catalog: [...caller.catalog, mismatched],
+      }),
+    /different types/,
+  );
+});
+
 test("text predicates handle literal prefixes, Unicode length and nulls", (t) => {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());

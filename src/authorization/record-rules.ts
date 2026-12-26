@@ -1,7 +1,12 @@
 import { liveAdminSessions } from "../auth/admins";
 import type { RequestSession } from "../auth/request-session";
 import { liveSessionConditionsSql } from "../auth/sessions";
-import { isCatalogTableName } from "../schema/collection-definition";
+import {
+  type FieldDefinition,
+  isCatalogTableName,
+  parseAppliedRecordFields,
+} from "../schema/collection-definition";
+import { callerFieldSlot, callerRuleField } from "./api-rule-compiler";
 import type { RequestReference } from "./api-rule-parser";
 import { decodeStoredRule } from "./rule-storage";
 
@@ -69,6 +74,7 @@ export function resolveRecordPolicy(
     kind: "base" | "auth";
     isSystem: boolean;
     rule: string | null;
+    callerFields: string | null;
   },
   operation: RecordOperation,
   request: RuleRequest,
@@ -87,9 +93,11 @@ export function resolveRecordPolicy(
   if ((target.isSystem && !firstAdminSetup) || target.rule === null)
     return null;
   const rule = decodeStoredRule(target.rule);
+  let sql = rule.sql;
   const bindings: (string | number | null)[] = [];
+  let callerFields: FieldDefinition[] | undefined;
   let now: string | undefined;
-  for (const binding of rule.bindings) {
+  for (const [index, binding] of rule.bindings.entries()) {
     if (binding.kind === "literal") {
       const { value } = binding;
       if (
@@ -98,6 +106,34 @@ export function resolveRecordPolicy(
         (typeof value === "number" && Number.isFinite(value))
       )
         bindings.push(value);
+      continue;
+    } else if (binding.kind === "caller_field") {
+      const slot = `?${callerFieldSlot(index)}`;
+      if (!sql.includes(slot))
+        throw new Error("Invalid stored caller field binding");
+      if (
+        session &&
+        !session.isSystem &&
+        target.callerFields !== null &&
+        isCatalogTableName(session.collectionName, false)
+      ) {
+        callerFields ??= parseAppliedRecordFields(
+          "auth",
+          JSON.parse(target.callerFields),
+        );
+        const field = callerRuleField(callerFields, binding.field);
+        if (field?.type === binding.type) {
+          // The table comes from the verified session, and the field from
+          // the same catalog revision checked by the protected statement.
+          sql = sql.replace(
+            slot,
+            `(SELECT rule_caller."${field.name}" FROM "${session.collectionName}" AS rule_caller WHERE rule_caller.id = ?)`,
+          );
+          bindings.push(session.recordId);
+          continue;
+        }
+      }
+      bindings.push(null);
       continue;
     } else if (binding.kind === "now") {
       now ??= new Date().toISOString();
@@ -142,7 +178,7 @@ export function resolveRecordPolicy(
       bindings: [id, collectionName, recordId, Number(isSystem)],
     };
   }
-  return { gate, filter: { sql: rule.sql, bindings } };
+  return { gate, filter: { sql, bindings } };
 }
 
 export function liveAdminPredicate(

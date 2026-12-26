@@ -101,20 +101,31 @@ export async function readRecordCollectionWithRule(
   db: Pick<CollectionSchemaDatabase, "prepare">,
   name: string,
   operation: EditableRuleOperation,
-): Promise<(WritableRecordCollection & { rule: string | null }) | null> {
+  callerCollection: string | null = null,
+): Promise<
+  | (WritableRecordCollection & {
+      rule: string | null;
+      callerFields: string | null;
+    })
+  | null
+> {
   const row = await db
     .prepare(`
-    SELECT name, kind, is_system, fields, ${editableRuleColumns[operation]} AS rule,
+    SELECT target.name, target.kind, target.is_system, target.fields,
+      target.${editableRuleColumns[operation]} AS rule, caller.fields AS caller_fields,
       ${currentSchemaRevisionSql} AS revision
-    FROM __collections WHERE name = ?
+    FROM __collections AS target
+    LEFT JOIN __collections AS caller ON caller.name = ? AND caller.kind = 'auth' AND caller.is_system = 0
+    WHERE target.name = ?
   `)
-    .bind(name)
+    .bind(callerCollection, name)
     .first<{
       name: string;
       kind: CatalogCollection["kind"];
       is_system: number;
       fields: string;
       rule: string | null;
+      caller_fields: string | null;
       revision: string;
     }>();
   if (!row) return null;
@@ -142,5 +153,6 @@ export async function readRecordCollectionWithRule(
     catalogFields,
     revision: row.revision,
     rule: row.rule,
+    callerFields: row.caller_fields,
   };
 }

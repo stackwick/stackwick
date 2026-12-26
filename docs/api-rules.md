@@ -34,6 +34,7 @@ Comparisons involving a null value produce unknown. Boolean operators use SQL's 
 | --- | --- | --- |
 | `@auth.id`, `@auth.collection` | Live caller's account ID and collection; null for anonymous callers | All |
 | `@auth.is_admin` | Whether the caller has a live system admin session; false for anonymous callers | All |
+| `@auth.field` | Visible field from the live caller's record in their own auth collection | All |
 | `@auth.collection_name.field` | Visible field from the live caller's record in the named application auth collection | All |
 | `@record.field` | Stored row before any mutation | List, view, update, delete |
 | `@new.field` | Validated candidate row, including retained values on a partial update | Create, update |
@@ -44,7 +45,9 @@ Use `!@new.content:changed` to allow a PATCH that leaves `content` unchanged, in
 
 ### Live caller fields
 
-`@auth.users.role in ["editor", "owner"]` reads `role` from the caller's current `users` record in the same D1 statement as the rule. It reads as null for anonymous callers and accounts from any other auth collection. The explicit collection name keeps accounts from different collections separate, even if they have the same ID or field names. Hidden fields and credentials are unavailable. Changes to the account take effect on the next request without signing in again.
+`@auth.role in ["editor", "owner"]` reads `role` from the live caller's own application auth collection in the same D1 statement as the rule. When saving the rule, at least one application auth collection must expose the field and all visible declarations must agree on its type. For callers without a visible field of that type, including anonymous callers, it reads as null. Hidden fields and credentials are unavailable. Changes to the account take effect on the next request without signing in again.
+
+Use `@auth.users.role` or add `@auth.collection = "users"` when only roles from `users` should grant access. Qualifying the reference also lets you use a field name shared by collections that declare different types. The built-in `@auth.id`, `@auth.collection`, and `@auth.is_admin` keep their original meanings.
 
 For a role used in authorization, leave the account Create rule admin-only or require a safe signup role in `@new.role`. If users can edit their own profiles, include `!@new.role:changed` in the account Update rule so they cannot grant themselves privileges. These references do not change who can write the field.
 

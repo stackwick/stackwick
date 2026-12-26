@@ -77,6 +77,7 @@ export async function createCollectionRecord(
     request.db,
     collectionName,
     "create",
+    request.session?.collectionName,
   );
   if (!target) return failure(missingCollection(request.session));
   const policy = resolveRecordPolicy(
@@ -141,6 +142,7 @@ export async function listCollectionRecords(
     request.db,
     collectionName,
     "list",
+    request.session?.collectionName,
   );
   if (!target) return failure(missingCollection(request.session));
   const rule = resolveRecordPolicy(
@@ -167,6 +169,7 @@ export async function viewCollectionRecord(
     request.db,
     collectionName,
     "view",
+    request.session?.collectionName,
   );
   if (!target) return failure(missingCollection(request.session));
   const rule = resolveRecordPolicy(
@@ -196,6 +199,7 @@ export async function updateCollectionRecord(
     request.db,
     collectionName,
     "update",
+    request.session?.collectionName,
   );
   if (!target) return failure(missingCollection(request.session));
   const rule = resolveRecordPolicy(
@@ -276,6 +280,7 @@ export async function deleteCollectionRecord(
     request.db,
     collectionName,
     "delete",
+    request.session?.collectionName,
   );
   if (!target) return failure(missingCollection(request.session));
   const rule = resolveRecordPolicy(

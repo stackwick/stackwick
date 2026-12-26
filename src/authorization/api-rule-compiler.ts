@@ -4,7 +4,7 @@ import {
   isCatalogTableName,
   isPrivateAuthField,
 } from "../schema/collection-definition.ts";
-import { isFieldScalar } from "../schema/field-values.ts";
+import { type FieldType, isFieldScalar } from "../schema/field-values.ts";
 import { ApiRuleError, apiRuleLimits } from "./api-rule-lexer.ts";
 import {
   parseApiRule,
@@ -22,6 +22,7 @@ type AuthField = "id" | "collection" | "is_admin";
 type Binding =
   | { kind: "literal"; value: string | number | null }
   | { kind: "auth"; field: AuthField }
+  | { kind: "caller_field"; field: string; type: FieldType }
   | { kind: "now" }
   | { kind: "request"; reference: RequestReference };
 type Dependency =
@@ -49,6 +50,18 @@ const authTypes = {
 const numeric = (type: Scalar) => type === "integer" || type === "real";
 const textual = (type: Scalar) => type === "text" || type === "timestamp";
 const identifier = /^[a-z][a-z0-9_]*$/;
+
+export function callerRuleField(
+  fields: readonly FieldDefinition[],
+  name: string,
+) {
+  if (!identifier.test(name) || isPrivateAuthField("auth", name)) return;
+  return fields.find((field) => field.name === name && !field.hidden);
+}
+
+export function callerFieldSlot(index: number): string {
+  return `/*caller_field:${index}*/`;
+}
 
 function equalityCompatible(a: Scalar, b: Scalar): boolean {
   return a === b || (numeric(a) && numeric(b)) || (textual(a) && textual(b));
@@ -224,12 +237,38 @@ export function compileApiRule(
       case "reference": {
         const { scope, field, offset } = node;
         if (scope === "@auth") {
-          if (!Object.hasOwn(authTypes, field))
-            reject(offset, `Unknown auth field '${field}'`);
-          const authField = field as AuthField;
+          if (Object.hasOwn(authTypes, field)) {
+            const authField = field as AuthField;
+            return {
+              type: authTypes[authField],
+              sql: bind({ kind: "auth", field: authField }, offset),
+            };
+          }
+          let fieldKind: FieldType | undefined;
+          for (const account of catalog) {
+            if (
+              account.kind !== "auth" ||
+              account.isSystem ||
+              !isCatalogTableName(account.name, false)
+            )
+              continue;
+            const definition = callerRuleField(account.fields, field);
+            if (!definition) continue;
+            if (fieldKind !== undefined && fieldKind !== definition.type)
+              reject(
+                offset,
+                `Auth field '${field}' has different types; qualify it with an auth collection`,
+              );
+            fieldKind = definition.type;
+            fieldType(account, field, true, offset);
+          }
+          if (!fieldKind) reject(offset, `Unknown auth field '${field}'`);
+          const slot = callerFieldSlot(bindings.length);
           return {
-            type: authTypes[authField],
-            sql: bind({ kind: "auth", field: authField }, offset),
+            type: fieldKind === "relation" ? "text" : fieldKind,
+            sql:
+              bind({ kind: "caller_field", field, type: fieldKind }, offset) +
+              slot,
           };
         }
         const alias = rowAlias(scope);
@@ -244,8 +283,7 @@ export function compileApiRule(
         if (scope === "@auth") {
           const account = catalog.find(({ name }) => name === qualifier);
           if (
-            !account ||
-            account.kind !== "auth" ||
+            account?.kind !== "auth" ||
             account.isSystem ||
             !isCatalogTableName(account.name, false)
           )

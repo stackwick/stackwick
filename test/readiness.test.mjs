@@ -3126,6 +3126,7 @@ test("single-record relations use source write rules and apply foreign-key delet
           '@auth.collection = "members" && @new.author.id = @auth.id && starts_with(@new.title, "Linked")',
         update: '@auth.collection = "members"',
         view: '@auth.members.role = "editor" && @record.author.id = @auth.id && length(@record.title) <= 6',
+        list: '@auth.role = "editor"',
       })
     ).status,
     200,
@@ -3161,10 +3162,26 @@ test("single-record relations use source write rules and apply foreign-key delet
   assert.equal((await setRole("editor", alice.token)).status, 404);
   assert.equal((await setRole("editor")).status, 200);
   assert.equal((await readPost(alice.token)).status, 200);
+  const listAsEditor = await send(
+    "GET",
+    "/posts/records",
+    undefined,
+    alice.token,
+  );
+  assert.equal(listAsEditor.status, 200);
+  assert.deepEqual(
+    (await listAsEditor.json()).items.map(({ id }) => id),
+    [post.id],
+  );
   assert.equal((await readPost(bob.token)).status, 404);
   assert.equal((await readPost()).status, 404);
   assert.equal((await setRole("reader")).status, 200);
   assert.equal((await readPost(alice.token)).status, 404);
+  for (const bearer of [alice.token, undefined]) {
+    const list = await send("GET", "/posts/records", undefined, bearer);
+    assert.equal(list.status, 200);
+    assert.equal((await list.json()).totalItems, 0);
+  }
   assert.equal(
     (
       await send(
@@ -3191,9 +3208,11 @@ test("single-record relations use source write rules and apply foreign-key delet
     "post-writes",
   );
   assert.equal(hideRole.status, 400);
-  assert.equal(
-    (await assertError(hideRole, "invalid_rule")).details[0].field,
-    "posts.rules.view",
+  assert.deepEqual(
+    (await assertError(hideRole, "invalid_rule")).details.map(
+      ({ field }) => field,
+    ),
+    ["posts.rules.list", "posts.rules.view"],
   );
   for (const author of [bob.id, randomUUID()]) {
     const denied = await createPost(author);
@@ -3408,7 +3427,7 @@ test("single-record relations use source write rules and apply foreign-key delet
   const copiedMember = await send(
     "POST",
     "/copied_members/records",
-    credentials,
+    { ...credentials, role: "editor" },
     token,
   );
   assert.equal(copiedMember.status, 201);
@@ -3428,6 +3447,14 @@ test("single-record relations use source write rules and apply foreign-key delet
   );
   assert.equal(copiedLogin.status, 200);
   const copiedToken = (await copiedLogin.json()).token;
+  const listAsCopiedEditor = await send(
+    "GET",
+    "/posts/records",
+    undefined,
+    copiedToken,
+  );
+  assert.equal(listAsCopiedEditor.status, 200);
+  assert.ok((await listAsCopiedEditor.json()).totalItems > 0);
   const directDelete = await send(
     "DELETE",
     copiedPostPath,
