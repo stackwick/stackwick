@@ -1,4 +1,4 @@
-import type { Collection, RuleOperation } from "./api";
+import type { Collection, CollectionField, RuleOperation } from "./api";
 import { isCredential, writableRecordFields } from "./record-fields.ts";
 
 export interface RuleSuggestion {
@@ -56,6 +56,7 @@ function openCalls(code: string) {
 function collectionFields(collection: RuleCollection, visibleOnly: boolean) {
   return collection.fields.filter(
     ({ name, hidden }) =>
+      /^[a-z][a-z0-9_]*$/.test(name) &&
       (!visibleOnly || !hidden) &&
       !(
         collection.kind === "auth" &&
@@ -63,6 +64,69 @@ function collectionFields(collection: RuleCollection, visibleOnly: boolean) {
       ),
   );
 }
+
+function fieldSuggestion(
+  scope: string,
+  name: string,
+  detail: string,
+): RuleSuggestion {
+  return { label: `${scope}.${name}`, text: name, detail };
+}
+
+function callerSuggestions(
+  partial: string,
+  collections: readonly RuleCollection[],
+  followingDot: boolean,
+): RuleSuggestion[] {
+  const qualifiers =
+    partial || followingDot
+      ? collections
+          .filter(({ name }) => name.startsWith(partial))
+          .map(({ name }) =>
+            fieldSuggestion(
+              "@auth",
+              `${name}.`,
+              "Fields from this auth collection",
+            ),
+          )
+      : [];
+  if (followingDot) return qualifiers;
+
+  const builtIn = authFields
+    .filter(([name]) => name.startsWith(partial))
+    .map(([name, detail]) => fieldSuggestion("@auth", name, detail));
+  const byName = new Map<
+    string,
+    { collection: string; type: CollectionField["type"] }[]
+  >();
+  for (const collection of collections) {
+    for (const { name, type } of collectionFields(collection, true)) {
+      if (
+        !name.startsWith(partial) ||
+        authFields.some(([builtIn]) => builtIn === name)
+      )
+        continue;
+      const definitions = byName.get(name) ?? [];
+      definitions.push({ collection: collection.name, type });
+      byName.set(name, definitions);
+    }
+  }
+  const custom = [...byName].flatMap(([name, definitions]) => {
+    const type = definitions[0].type;
+    return definitions.every((definition) => definition.type === type)
+      ? [fieldSuggestion("@auth", name, `Caller field · ${type}`)]
+      : definitions.map(({ collection, type }) =>
+          fieldSuggestion(
+            "@auth",
+            `${collection}.${name}`,
+            `Caller field in ${collection} · ${type}`,
+          ),
+        );
+  });
+  return [...builtIn, ...custom, ...qualifiers];
+}
+
+const changedDetail = "Whether the stored and proposed values differ";
 
 export function completeRule(
   source: string,
@@ -84,6 +148,7 @@ export function completeRule(
   );
   const suffix = after.match(/^[a-z0-9_]*/)?.[0].length ?? 0;
   const wordEnd = cursor + suffix;
+  const followingDot = after.slice(suffix).match(/^\s*\./)?.[0];
 
   function finish(from: number, items: RuleSuggestion[], to = wordEnd) {
     return items.length ? { from, to, items } : undefined;
@@ -213,6 +278,73 @@ export function completeRule(
       );
   }
 
+  // Literal lists cannot contain references or function calls. Query-key
+  // completion above handles its own brackets and quoted keys.
+  if (code.lastIndexOf("[") > code.lastIndexOf("]")) return undefined;
+
+  const authCollections = catalog.filter(
+    ({ kind, isSystem }) => kind === "auth" && !isSystem,
+  );
+  const rowScopeAvailable = (scope: string) =>
+    (scope === "@record" && operation !== "create") ||
+    (scope === "@new" && write);
+  function relatedCollection(field: CollectionField) {
+    if (field.type !== "relation") return;
+    const related =
+      field.target === target.name
+        ? target
+        : catalog.find(({ name }) => name === field.target);
+    if (related && !related.isSystem) return related;
+  }
+
+  const changed = code.match(
+    /(?<![a-z0-9_@.])@new\s*\.\s*([a-z0-9_]+)\s*:\s*([a-z0-9_]*)$/,
+  );
+  if (changed) {
+    const [, name, partial] = changed;
+    if (
+      operation !== "update" ||
+      !collectionFields(target, false).some((field) => field.name === name) ||
+      !"changed".startsWith(partial)
+    )
+      return undefined;
+    return finish(cursor - partial.length, [
+      {
+        label: `@new.${name}:changed`,
+        text: "changed",
+        detail: changedDetail,
+      },
+    ]);
+  }
+
+  const qualified = code.match(
+    /(?<![a-z0-9_@.])(@[a-z_][a-z0-9_]*)\s*\.\s*([a-z0-9_]+)\s*\.\s*([a-z0-9_]*)$/,
+  );
+  if (qualified) {
+    const [, scope, qualifier, partial] = qualified;
+    if (followingDot) return undefined;
+    const relation = rowScopeAvailable(scope)
+      ? collectionFields(target, false).find(({ name }) => name === qualifier)
+      : undefined;
+    const collection =
+      scope === "@auth"
+        ? authCollections.find(({ name }) => name === qualifier)
+        : relation && relatedCollection(relation);
+    if (!collection) return undefined;
+    return finish(
+      cursor - partial.length,
+      collectionFields(collection, true)
+        .filter(({ name }) => name.startsWith(partial))
+        .map(({ name, type }) =>
+          fieldSuggestion(
+            `${scope}.${qualifier}`,
+            name,
+            `${collection.name} field · ${type}`,
+          ),
+        ),
+    );
+  }
+
   const reference = code.match(
     /(?<![a-z0-9_@.])(@?[a-z_][a-z0-9_]*)\s*\.\s*([a-z0-9_]*)$/,
   );
@@ -240,48 +372,123 @@ export function completeRule(
     if (scope === "@auth")
       return finish(
         cursor - partial.length,
-        authFields
-          .filter(([name]) => name.startsWith(partial))
-          .map(([name, detail]) => ({
-            label: `${scope}.${name}`,
-            text: name,
-            detail,
-          })),
+        callerSuggestions(partial, authCollections, followingDot !== undefined),
+        wordEnd + (followingDot?.length ?? 0),
       );
     const lookupField = scope === lookup?.name;
-    const selected = allowedScopes.some(({ label }) => label === scope)
-      ? target
-      : lookupField
-        ? lookup
-        : undefined;
-    return (
-      selected &&
-      finish(
-        cursor - partial.length,
-        collectionFields(selected, lookupField)
-          .filter(({ name }) => name.startsWith(partial))
-          .map(({ name, type }) => ({
-            label: `${scope}.${name}`,
-            text: name,
-            detail: type,
-          })),
-      )
+    const rowScope = rowScopeAvailable(scope);
+    const selected = rowScope ? target : lookupField ? lookup : undefined;
+    if (!selected) return undefined;
+    return finish(
+      cursor - partial.length,
+      collectionFields(selected, lookupField)
+        .filter(({ name }) => name.startsWith(partial))
+        .flatMap((field) => {
+          const { name, type } = field;
+          const related = rowScope && relatedCollection(field);
+          const items = followingDot
+            ? []
+            : [fieldSuggestion(scope, name, type)];
+          if (related)
+            items.push(
+              fieldSuggestion(
+                scope,
+                `${name}.`,
+                `Fields from linked ${related.name}`,
+              ),
+            );
+          if (
+            scope === "@new" &&
+            operation === "update" &&
+            partial === name &&
+            suffix === 0 &&
+            !followingDot &&
+            !after.trimStart().startsWith(":")
+          )
+            items.push(
+              fieldSuggestion(scope, `${name}:changed`, changedDetail),
+            );
+          return items;
+        }),
+      wordEnd + (followingDot?.length ?? 0),
     );
   }
 
   const scope = code.match(/(?<![a-z0-9_@.])(@[a-z0-9_]*)$/)?.[1];
-  if (scope)
+  if (scope) {
+    const scopes = allowedScopes
+      .filter(({ label }) => label.startsWith(scope))
+      .map(({ label, detail }) => ({
+        label: `${label}.`,
+        text: `${label}.`,
+        detail,
+      }));
+    if (!followingDot && "@now".startsWith(scope))
+      scopes.push({
+        label: "@now",
+        text: "@now",
+        detail: "Current server timestamp",
+      });
     return finish(
       cursor - scope.length,
-      allowedScopes
-        .filter(({ label }) => label.startsWith(scope))
-        .map(({ label, detail }) => ({
-          label: `${label}.`,
-          text: `${label}.`,
-          detail,
-        })),
-      wordEnd + Number(after[suffix] === "."),
+      scopes,
+      wordEnd + (followingDot?.length ?? 0),
     );
+  }
+
+  const membership = code.match(/\s+(in?)?$/);
+  if (membership?.index !== undefined) {
+    const operand = before.slice(0, membership.index).trimEnd();
+    const partial = membership[1] ?? "";
+    const word = partial + after.slice(0, suffix);
+    if (
+      "in".startsWith(word) &&
+      /(?:["\])]|(?:@[a-z_]\w*\s*\.\s*[\w.]+|@now|[a-z_]\w*\s*\.\s*\w+|\b(?:true|false)|\d))$/.test(
+        operand,
+      )
+    ) {
+      const bracket = after.slice(suffix).match(/^\s*\[/)?.[0];
+      return finish(
+        cursor - partial.length,
+        [
+          {
+            label: "in",
+            text: "in [",
+            detail: "Match a value against a list of literals",
+          },
+        ],
+        wordEnd + (bracket?.length ?? 0),
+      );
+    }
+  }
+
+  const functionPrefix = code.match(
+    /(?:^|[(!,=<>]|&&|\|\|)\s*([a-z_][a-z0-9_]*)$/,
+  )?.[1];
+  if (functionPrefix) {
+    const paren = after.slice(suffix).match(/^\s*\(/)?.[0];
+    const functions = [
+      {
+        label: "starts_with(",
+        text: "starts_with(",
+        detail: "Check a case-sensitive text prefix",
+      },
+      {
+        label: "length(",
+        text: "length(",
+        detail: "Count Unicode code points in text",
+      },
+    ];
+    const matches = functions.filter(({ text }) =>
+      text.startsWith(functionPrefix),
+    );
+    if (matches.length)
+      return finish(
+        cursor - functionPrefix.length,
+        matches,
+        wordEnd + (paren?.length ?? 0),
+      );
+  }
 
   const word = code.match(/(?:[,(=!]|\s)([a-z_][a-z0-9_]*)?$/);
   const bare = word?.[1] ?? "";

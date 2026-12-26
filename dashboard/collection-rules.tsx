@@ -18,7 +18,7 @@ const operationLabels: Record<RuleOperation, string> = {
 
 const operationHelp: Record<RuleOperation, string> = {
   list: "Filters which records appear in the list and its total. Opening one record through the API uses the View rule.",
-  view: "Controls whether a caller can fetch one record by ID or link to it as a relation.",
+  view: "Controls whether a caller can fetch one record by ID.",
   create:
     "Controls whether a caller can create a record. Use @new for the proposed values.",
   update:
@@ -64,10 +64,9 @@ export function CollectionRulesEditor({
       </p>
       {onChange && (
         <p className="field-help">
-          Type <code>@auth.</code>, <code>@request.</code>,{" "}
-          <code>@record.</code>, or <code>exists(</code> for suggestions. Use ↑
-          or ↓ to select an option and Enter to insert it. Rules take effect
-          when you save changes.
+          Type <code>@auth.</code>, <code>@record.</code>, or the start of an
+          operator or function for suggestions. Use ↑ or ↓ to select an option
+          and Enter to insert it. Rules take effect when you save changes.
         </p>
       )}
       {ruleOperations.map((operation) => {
